@@ -7,5 +7,6 @@
 ## 中身
 
 - [ai-logs](ai-logs/README.md) — Claude Code・Codex CLI の OpenTelemetry ログを集める基盤（さくらのクラウド VM 上の OTel Collector・Loki・Grafana、Azure Blob への日次アーカイブ）
+- [azure-speech](azure-speech/README.md) — `azspeech` CLI が使う Azure AI Speech リソース（音声合成・音声認識）の Terraform と、作成・キー設定・削除のレシピ
 
 移行前は `tools/infra/` にあった（AI-tools から `git subtree split` で履歴ごと切り出した）。
