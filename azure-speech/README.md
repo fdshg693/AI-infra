@@ -38,7 +38,7 @@ just set-cli-key     # キー・リージョン・エンドポイントを ~/.co
 
 ## 価格レベルとリージョン
 
-- **価格レベルの既定は `S0`**。`F0`（無料）は fast / batch transcription が使えず、HD 音声が使えるかも公式に明記が無い。TTS を試すだけなら `sku_name = "F0"` にでき、Neural の声が月 50 万文字まで無料で、超えると課金されずに 429 で止まる。F0 は 1 サブスクリプションにつき 1 つまで。
+- **価格レベルの既定は `S0`**。`F0`（無料）は fast / batch transcription が使えず、HD 音声が使えるかも公式に明記が無い。TTS を試すだけなら `sku_name = "F0"` にでき、Neural の声が月 50 万文字まで無料で、超えると課金されずに 429 で止まる（F0 が 1 サブスクリプションにつき 1 つまでかは、公式の一次情報で確認できていない）。
 - **リージョンの既定は `southeastasia`**。日本語の HD 音声（`ja-JP-Nanami:DragonHDLatestNeural` など）は `japaneast`・`japanwest` に無い。`southeastasia` は Neural・HD・fast transcription がそろう。リージョンを変えると作り直しになる。
 - **課金文字数**: SSML の `<speak>`・`<voice>` 以外のマークアップと、空白・句読点も数える。**漢字は 1 字を 2 文字として数える**。HD 音声は Neural より単価が高い。
 
@@ -54,6 +54,13 @@ provider の `purge_soft_delete_on_destroy = true`（`terraform/provider.tf` で
 az cognitiveservices account list-deleted --output table
 az cognitiveservices account purge --location southeastasia --resource-group rg-azspeech --name <account_name>
 ```
+
+## 未検証
+
+実際に通したのは macOS での `tf-init`〜`tf-apply` と `set-cli-key` まで（2026-11-23）。
+
+- `tf-destroy` は一度も実行していない。provider による purge が効くか、権限不足のときにどう失敗するかは未確認。
+- Windows（PowerShell）でのレシピと `set_cli_key.py` は試していない。
 
 ## ファイル
 
