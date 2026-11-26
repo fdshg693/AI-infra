@@ -1,0 +1,13 @@
+*.env
+.env
+temp/
+
+__pycache__/
+*.py[cod]
+
+terraform/*.tfvars
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/*.tfplan
+.terraform/

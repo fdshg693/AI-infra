@@ -1,0 +1,36 @@
+set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
+
+# Recipes run with this directory (infra/agent-log-archive) as cwd.
+# Apply refuses a plan that destroys anything. Upload does not print session JSON.
+
+# List available recipes
+default:
+    @just --list
+
+# Terraform: download providers into terraform/
+init:
+    mise exec -- terraform -chdir="{{justfile_directory()}}/terraform" init
+
+# Terraform: show the plan. Apply only when it says 0 to destroy.
+plan:
+    mise exec -- terraform -chdir="{{justfile_directory()}}/terraform" plan
+
+# Terraform: apply the saved plan only when destroy count is 0, then fill empty .env keys
+apply:
+    mise exec -- python "{{justfile_directory()}}/scripts/tf_apply.py"
+
+# Write the connection string into empty .env keys. Existing non-empty values stay.
+env:
+    mise exec -- python "{{justfile_directory()}}/scripts/tf_apply.py" env
+
+# Upload every tool, or one tool: `just upload --tool claude`
+upload *args:
+    mise exec -- uv run --with-requirements "{{justfile_directory()}}/requirements.txt" python "{{justfile_directory()}}/scripts/upload.py" upload {{args}}
+
+# List blob keys and sizes. Does not print object bodies.
+list:
+    mise exec -- uv run --with-requirements "{{justfile_directory()}}/requirements.txt" python "{{justfile_directory()}}/scripts/upload.py" list
+
+# Unit tests (no Azure, no real logs)
+test:
+    mise exec -- uv run --with pytest python -m pytest "{{justfile_directory()}}/tests"

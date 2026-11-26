@@ -7,5 +7,6 @@
 ## 中身
 
 - [ai-logs](ai-logs/README.md) — Claude Code・Codex CLI の OpenTelemetry ログを集める基盤（さくらのクラウド VM 上の OTel Collector・Loki・Grafana、Azure Blob への日次アーカイブ）
+- [agent-log-archive](agent-log-archive/README.md) — ローカル AI ログの正規化 NDJSON を、非公開の Azure Blob（Hot）へ定期アップロードする
 
 移行前は `tools/infra/` にあった（AI-tools から `git subtree split` で履歴ごと切り出した）。

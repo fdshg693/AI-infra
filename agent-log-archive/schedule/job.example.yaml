@@ -1,0 +1,11 @@
+# 手元の workflow/schedule/ai-schedule/config/jobs.yaml（gitignore）へコピーして足す。
+# jobs.example.yaml は変えない。script はこの PC の upload.ps1 の絶対パスにする。
+# 反映は `uv run ai-schedule sync workflow/schedule/ai-schedule/config/jobs.yaml`。
+jobs:
+  - name: agent-log-archive-upload
+    enabled: true
+    script: C:\path\to\AI\infra\agent-log-archive\schedule\upload.ps1
+    args: []
+    schedule:
+      type: daily
+      time: "04:00"
