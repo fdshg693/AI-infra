@@ -1,7 +1,8 @@
 ﻿#Requires -Version 5.1
 <#
     ai-schedule から呼ばれるラッパー。アンブレラのルート（.umbrella-root）へ移ってから
-    アップロードを 1 回実行し、その終了コードを返す。タスクスケジューラの PATH には依存しない。
+    アップロードと取り込みを、同じロックのあいだに 1 回実行し、その終了コードを返す。
+    タスクスケジューラの PATH には依存しない。検索は呼ばない。
 #>
 $ErrorActionPreference = "Stop"
 
@@ -75,5 +76,5 @@ if ($uvDir) {
 
 $requirements = Join-Path $root "infra\agent-log-archive\requirements.txt"
 $script = Join-Path $root "infra\agent-log-archive\scripts\upload.py"
-& $uv run --with-requirements $requirements python $script
+& $uv run --with-requirements $requirements python $script daily
 exit $LASTEXITCODE

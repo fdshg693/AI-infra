@@ -31,6 +31,26 @@ upload *args:
 list:
     mise exec -- uv run --with-requirements "{{justfile_directory()}}/requirements.txt" python "{{justfile_directory()}}/scripts/upload.py" list
 
+# Upload, then ingest, under one lock. This is what the scheduled task runs.
+daily *args:
+    mise exec -- uv run --with-requirements "{{justfile_directory()}}/requirements.txt" python "{{justfile_directory()}}/scripts/upload.py" daily {{args}}
+
+# Read new blob objects into temp/search.sqlite3. `--rebuild` replaces the whole file.
+ingest *args:
+    mise exec -- uv run --with-requirements "{{justfile_directory()}}/requirements.txt" python "{{justfile_directory()}}/scripts/ingest.py" {{args}}
+
+# Full-text search of the local database. Prints snippets. Exit 1 when nothing matches.
+search *args:
+    mise exec -- uv run python "{{justfile_directory()}}/scripts/search.py" search {{args}}
+
+# Print one session from the local database. Does not download anything.
+show *args:
+    mise exec -- uv run python "{{justfile_directory()}}/scripts/search.py" show {{args}}
+
+# Sum session token columns and cost. Null stays blank. Event rows are not added.
+stats *args:
+    mise exec -- uv run python "{{justfile_directory()}}/scripts/search.py" stats {{args}}
+
 # Unit tests (no Azure, no real logs)
 test:
     mise exec -- uv run --with pytest python -m pytest "{{justfile_directory()}}/tests"

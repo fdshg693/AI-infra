@@ -1,6 +1,7 @@
 *.env
 .env
 temp/
+*.sqlite3
 
 __pycache__/
 *.py[cod]

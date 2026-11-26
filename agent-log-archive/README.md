@@ -1,8 +1,8 @@
 # agent-log-archive
 
-この PC の AI コーディングツールのログを、`agent-logs export` の正規化 NDJSON（gzip）として、非公開の Azure Blob へ定期的に上げる。
+この PC の AI コーディングツールのログを、`agent-logs export` の正規化 NDJSON（gzip）として、非公開の Azure Blob へ定期的に上げ、手元の SQLite（FTS5）に取り込んで全文検索する。クラウドにデータベースは置かない。
 
-[ai-logs](../ai-logs/README.md)（OTLP、Loki、Cool の日次アーカイブ、VM）とはリソースグループもストレージアカウントもコンテナも共有しない。検索 DB はここには置かない。上げたオブジェクトを入力にする取り込みは別手順。
+[ai-logs](../ai-logs/README.md)（OTLP、Loki、Cool の日次アーカイブ、VM）とはリソースグループもストレージアカウントもコンテナも共有しない。
 
 ## 何を上げるか
 
@@ -16,7 +16,7 @@
 
 ## 秘密
 
-会話本文には秘密が入りうる。このコンテナはローカルログと同じ秘密として扱う。パブリックアクセスは無い。閲覧用の VM も Grafana も置かない。本文のサンプルはここに貼らない。アップロードの標準出力にも JSON 行は出さない。失敗時に出るのはキー、ハッシュ、HTTP 状態まで。
+会話本文には秘密が入りうる。このコンテナはローカルログと同じ秘密として扱う。パブリックアクセスは無い。閲覧用の VM も Grafana も置かない。本文のサンプルはここに貼らない。アップロードと取り込みの標準出力にも JSON 行は出さない。失敗時に出るのはキー、ハッシュ、HTTP 状態まで。検索結果を出すのは、手元で `just search` か `just show` を実行したときだけ。スケジュールは検索を呼ばない。
 
 `terraform.tfstate` はアカウントキーを含む。gitignore であり、コミットしない。
 
@@ -42,9 +42,40 @@
 uv run ai-schedule sync workflow/schedule/ai-schedule/config/jobs.yaml
 ```
 
-`upload.ps1` は自分の位置から親を辿って `.umbrella-root` を見つけ、そこをカレントにしてアップロードを 1 回実行し、終了コードを返す。`uv` は PATH、無ければ mise（`%LOCALAPPDATA%\mise\mise.exe`、無ければ `%USERPROFILE%\.local\bin\mise.exe`）から探す。見つからなければ非 0 で終わり、成功時刻は進まない。
+`upload.ps1` は自分の位置から親を辿って `.umbrella-root` を見つけ、そこをカレントにして `daily` を 1 回実行し、終了コードを返す。`daily` はアップロードのあと取り込みを続け、そのあいだ `temp/run.lock` を離さない。`uv` は PATH、無ければ mise（`%LOCALAPPDATA%\mise\mise.exe`、無ければ `%USERPROFILE%\.local\bin\mise.exe`）から探す。見つからなければ非 0 で終わり、成功時刻は進まない。
 
-PC がオフの日は、次の成功までそのツールの `--since` が前回のままなので追いつく。重複起動は `temp/run.lock` で 1 本にする。あとから足す取り込みも同じロックを使う。
+PC がオフの日は、次の成功までそのツールの `--since` が前回のままなので追いつく。`just upload` と `just ingest` も同じロックを使うので、同時には走らない。
+
+## 取り込み
+
+`just ingest` は Blob の `{tool}/{session_id}/{sha256}.jsonl.gz` を読み、`temp/search.sqlite3` に入れる。アップロードが直前に置いた同じハッシュの gzip が `temp/objects/` にあれば、それを読んで Blob からは取らない。読み終えたキャッシュは消す。手元に無いオブジェクトは Blob から取る。
+
+セッションごとに検索へ載る本文は 1 つ。新しさはセッション行の `ended_at`、無ければ `started_at`。同じ時刻なら Blob の Last-Modified が新しい方。それより古いハッシュは本文を入れ替えず、取り込み済みとして記録する。同じハッシュの再実行は何もしない。フィールド `raw` は入れない。`kind: raw` のイベントは入れる。
+
+全文索引は FTS5 の `trigram`（イベントの `text` とセッションの `title`）。日次ジョブは差分だけを入れる。データベースを最初から作り直すときだけ `just ingest --rebuild`。
+
+取り込みの標準出力は件数だけ（`indexed` / `recorded` / `skipped` / `errors`）。本文は出さない。
+
+## 検索
+
+検索はローカルの SQLite だけを見る。ネットワークは使わない。
+
+```sh
+just search 日本語
+just search 検索 --tool claude
+just show claude:SESSION_ID
+just stats
+```
+
+- 3 文字以上は trigram。3 文字未満（「検索」など）は本文を走査する。既定の `unicode61` は使わない
+- ヒットはスニペット。全文はそのセッションを `just show` で見る。結果はファイルに書かない
+- ヒットが無いときの終了コードは 1
+- `--since` / `--until` は ISO の日付か時刻（UTC、`Z`）。日付だけならその日を含む。`--tool` は 1 ツール、`--project` はプロジェクトパスの部分一致
+- `just stats` はセッション行のトークン列と `cost` だけを足す。イベント行は足さない。`null` は 0 にしない。件数は `agent-logs stats` と一致するとは限らない。手元の生ログが残っているあいだの集計は `agent-logs stats`
+
+## データベースを消したとき
+
+`temp/search.sqlite3` は派生データ。消すか壊れたら `just ingest --rebuild` で Blob から作り直す。本文をリポジトリへコピーしない。`temp/` と `*.sqlite3` は gitignore。
 
 ## 一覧
 
@@ -60,4 +91,9 @@ PC がオフの日は、次の成功までそのツールの `--since` が前回
 | `just env`    | 接続文字列を空のキーにだけ書く                             |
 | `just upload` | 全ツールを上げる。`--tool` で 1 つに絞れる                 |
 | `just list`   | キーとサイズ                                               |
+| `just daily`  | アップロードのあと取り込み。スケジュールが呼ぶ             |
+| `just ingest` | 未取り込みのオブジェクトを SQLite へ。`--rebuild` で再構築 |
+| `just search` | ローカル DB を全文検索。ヒットが無いと終了コード 1         |
+| `just show`   | セッションの全文。`claude:SESSION_ID` の形                 |
+| `just stats`  | セッション行のトークンと cost を足す                       |
 | `just test`   | Azure も実ログも使わないユニットテスト                     |

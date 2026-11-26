@@ -43,6 +43,11 @@ def archive_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
+def lock_path(root: Path | None = None) -> Path:
+    """Shared by upload and ingest so the two never run at once."""
+    return (archive_root() if root is None else root) / "temp" / "run.lock"
+
+
 def find_umbrella(start: Path) -> Path | None:
     current = start.resolve()
     for candidate in (current, *current.parents):
@@ -182,21 +187,39 @@ class ExportReader:
         self.dropped += 1
 
 
-def publish_session(store, buf: SessionBuf) -> None:
-    """PUT the gzip when the hash is absent, then delete older keys for the session."""
+def publish_session(store, buf: SessionBuf, cache: Path | None = None) -> None:
+    """PUT the gzip when the hash is absent, then delete older keys for the session.
+
+    After a new object is visible, the gzip is copied under ``cache`` so ingest can
+    read those bytes instead of downloading them. A hash that is already stored is
+    not copied again.
+    """
     if buf.digest is None or not buf.session_id or not buf.tool:
         raise UploadError(buf.session_id or "", "incomplete")
     key = object_key(buf.tool, buf.session_id, buf.digest)
     prefix = f"{buf.tool}/{buf.session_id}/"
+    gz: Path | None = None
     if not store.exists(key):
         gz = buf.path.with_suffix(".jsonl.gz")
         write_gzip(buf.path, gz)
         try:
             store.put(key, gz)
-        finally:
+        except Exception:
             gz.unlink(missing_ok=True)
+            raise
     if not store.exists(key):
+        if gz is not None:
+            gz.unlink(missing_ok=True)
         raise UploadError(key, "not-visible")
+    if gz is not None:
+        if cache is not None:
+            dest = cache / key
+            try:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(gz, dest)
+            except OSError:
+                dest.unlink(missing_ok=True)
+        gz.unlink(missing_ok=True)
     for old in store.list_prefix(prefix):
         if old != key:
             store.delete(old)
@@ -405,6 +428,30 @@ class AzureStore:
         except Exception as exc:
             raise UploadError(prefix, getattr(exc, "status_code", type(exc).__name__)) from None
 
+    def list_objects(self) -> list[tuple[str, datetime]]:
+        try:
+            found: list[tuple[str, datetime]] = []
+            for blob in self.container.list_blobs():
+                modified = blob.last_modified or datetime.now(timezone.utc)
+                if modified.tzinfo is None:
+                    modified = modified.replace(tzinfo=timezone.utc)
+                found.append((blob.name, modified.astimezone(timezone.utc)))
+            return found
+        except Exception as exc:
+            raise UploadError("list", getattr(exc, "status_code", type(exc).__name__)) from None
+
+    def download(self, key: str, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        blob = self.container.get_blob_client(key)
+        try:
+            with path.open("wb") as handle:
+                blob.download_blob().readinto(handle)
+        except Exception as exc:
+            path.unlink(missing_ok=True)
+            if type(exc).__name__ == "ResourceNotFoundError":
+                raise UploadError(key, 404) from None
+            raise UploadError(key, getattr(exc, "status_code", type(exc).__name__)) from None
+
 
 def connect() -> AzureStore:
     conn = os.environ.get("AZURE_STORAGE_CONNECTION_STRING", "").strip()
@@ -449,7 +496,15 @@ def _read_stderr(stream, sink: bytearray) -> None:
         sink.extend(line)
 
 
-def upload_tool(uv: str, umbrella: Path, store, state: dict, stage: Path, tool: str) -> int:
+def upload_tool(
+    uv: str,
+    umbrella: Path,
+    store,
+    state: dict,
+    stage: Path,
+    tool: str,
+    cache: Path | None = None,
+) -> int:
     try:
         since = tool_since(state, tool)
     except StateError as exc:
@@ -485,7 +540,7 @@ def upload_tool(uv: str, umbrella: Path, store, state: dict, stage: Path, tool: 
         try:
             for buf in reader.done:
                 try:
-                    publish_session(store, buf)
+                    publish_session(store, buf, cache=cache)
                 except UploadError as exc:
                     print(exc, file=sys.stderr)
                     blob_error = True
@@ -512,7 +567,7 @@ def upload_tool(uv: str, umbrella: Path, store, state: dict, stage: Path, tool: 
             thread.join(timeout=5)
 
 
-def cmd_upload(tools: list[str]) -> int:
+def cmd_upload(tools: list[str], *, lock: bool = True) -> int:
     root = archive_root()
     umbrella = find_umbrella(root)
     if umbrella is None:
@@ -530,15 +585,40 @@ def cmd_upload(tools: list[str]) -> int:
         return 1
     state_path = root / "temp" / "state.json"
     stage = root / "temp" / "stage"
+    cache = root / "temp" / "objects"
+
+    def run() -> int:
+        state = load_state(state_path)
+        worst = 0
+        for tool in tools:
+            code = upload_tool(uv, umbrella, store, state, stage, tool, cache)
+            save_state(state_path, state)
+            worst = max(worst, code)
+        return worst
+
+    if not lock:
+        return run()
     try:
-        with RunLock(root / "temp" / "run.lock"):
-            state = load_state(state_path)
-            worst = 0
-            for tool in tools:
-                code = upload_tool(uv, umbrella, store, state, stage, tool)
-                save_state(state_path, state)
-                worst = max(worst, code)
-            return worst
+        with RunLock(lock_path(root)):
+            return run()
+    except AlreadyRunning:
+        print("error: upload already running", file=sys.stderr)
+        return 1
+
+
+def cmd_daily(tools: list[str]) -> int:
+    """Upload, then ingest, while holding the shared lock across both."""
+    root = archive_root()
+    if find_umbrella(root) is None:
+        print("error: .umbrella-root not found", file=sys.stderr)
+        return 1
+    try:
+        with RunLock(lock_path(root)):
+            code = cmd_upload(tools, lock=False)
+            import ingest
+
+            ingest_code = ingest.cmd_ingest(lock=False)
+            return max(code, ingest_code)
     except AlreadyRunning:
         print("error: upload already running", file=sys.stderr)
         return 1
@@ -564,12 +644,14 @@ def cmd_list() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    if not args or args[0] not in {"upload", "list", "env"}:
+    if not args or args[0] not in {"upload", "list", "env", "daily"}:
         args = ["upload", *args]
     parser = argparse.ArgumentParser(description="Upload agent-logs sessions to a private blob")
     sub = parser.add_subparsers(dest="command", required=True)
     up = sub.add_parser("upload")
     up.add_argument("--tool", action="append", choices=TOOLS)
+    daily = sub.add_parser("daily")
+    daily.add_argument("--tool", action="append", choices=TOOLS)
     sub.add_parser("list")
     sub.add_parser("env")
     parsed = parser.parse_args(args)
@@ -581,6 +663,8 @@ def main(argv: list[str] | None = None) -> int:
 
             return tf_apply.write_env(archive_root())
         tools = parsed.tool or list(TOOLS)
+        if parsed.command == "daily":
+            return cmd_daily(tools)
         return cmd_upload(tools)
     except KeyboardInterrupt:
         return 130

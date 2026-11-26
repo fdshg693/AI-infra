@@ -1,5 +1,6 @@
 # 手元の workflow/schedule/ai-schedule/config/jobs.yaml（gitignore）へコピーして足す。
 # jobs.example.yaml は変えない。script はこの PC の upload.ps1 の絶対パスにする。
+# upload.ps1 はアップロードのあと、同じロックのあいだに取り込みまで行う。ジョブは増やさない。
 # 反映は `uv run ai-schedule sync workflow/schedule/ai-schedule/config/jobs.yaml`。
 jobs:
   - name: agent-log-archive-upload

@@ -168,6 +168,25 @@ def test_publish_replaces_older_key_and_skips_same_hash(tmp_path: Path) -> None:
     buf.discard()
 
 
+def test_publish_copies_a_new_gzip_and_skips_the_cache_when_the_hash_exists(tmp_path: Path) -> None:
+    reader = upload.ExportReader(tmp_path, "claude")
+    reader.push(_session("s1"))
+    reader.push(_event("s1", "body"))
+    reader.finish(keep_last=True)
+    buf = reader.done[0]
+    store = MemStore()
+    cache = tmp_path / "objects"
+    upload.publish_session(store, buf, cache=cache)
+    key = upload.object_key("claude", "s1", buf.digest or "")
+    cached = cache / key
+    assert cached.is_file()
+    cached.unlink()
+    upload.publish_session(store, buf, cache=cache)
+    assert not cached.exists()
+    assert store.puts == [key]
+    buf.discard()
+
+
 def test_publish_does_not_delete_until_the_new_object_is_visible(tmp_path: Path) -> None:
     reader = upload.ExportReader(tmp_path, "claude")
     reader.push(_session("s1"))
