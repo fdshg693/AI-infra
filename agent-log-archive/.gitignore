@@ -1,0 +1,14 @@
+*.env
+.env
+temp/
+*.sqlite3
+
+__pycache__/
+*.py[cod]
+
+terraform/*.tfvars
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/*.tfplan
+.terraform/
