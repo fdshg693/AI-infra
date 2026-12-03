@@ -1,12 +1,17 @@
-# 手元の workflow/schedule/ai-schedule/config/jobs.yaml（gitignore）へコピーして足す。
-# jobs.example.yaml は変えない。script はこの PC の upload.ps1 の絶対パスにする。
+# 手元の workflow/automation/config/timer.yaml（gitignore）へコピーして足す。
+# timer.example.yaml は変えない。-File の値はこの PC の upload.ps1 の絶対パスにする。
 # upload.ps1 はアップロードのあと、同じロックのあいだに取り込みまで行う。ジョブは増やさない。
-# 反映は `uv run ai-schedule sync workflow/schedule/ai-schedule/config/jobs.yaml`。
+# 反映は `uv run automation timer sync workflow/automation/config/timer.yaml`。
 jobs:
   - name: agent-log-archive-upload
     enabled: true
-    script: C:\path\to\AI\infra\agent-log-archive\schedule\upload.ps1
-    args: []
+    command:
+      - 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+      - '-NoProfile'
+      - '-ExecutionPolicy'
+      - 'Bypass'
+      - '-File'
+      - 'C:\path\to\AI\infra\agent-log-archive\schedule\upload.ps1'
     schedule:
       type: daily
       time: "04:00"

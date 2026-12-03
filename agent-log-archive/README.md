@@ -34,12 +34,12 @@
 
 ## 毎日
 
-`schedule/job.example.yaml` の 1 ジョブを、手元の `workflow/schedule/ai-schedule/config/jobs.yaml` にコピーする。`script` はこの PC の `schedule/upload.ps1` の絶対パスにする。引数は空。見本の時刻はローカル 04:00 で、変えてよい。
+`schedule/job.example.yaml` の 1 ジョブを、手元の `workflow/automation/config/timer.yaml` にコピーする。`command` の `-File` の値はこの PC の `schedule/upload.ps1` の絶対パスにする。スクリプトへの引数は無い。見本の時刻はローカル 04:00 で、変えてよい。
 
 反映は次まで。編集しただけではタスクスケジューラは変わらない。
 
 ```sh
-uv run ai-schedule sync workflow/schedule/ai-schedule/config/jobs.yaml
+uv run automation timer sync workflow/automation/config/timer.yaml
 ```
 
 `upload.ps1` は自分の位置から親を辿って `.umbrella-root` を見つけ、そこをカレントにして `daily` を 1 回実行し、終了コードを返す。`daily` はアップロードのあと取り込みを続け、そのあいだ `temp/run.lock` を離さない。`uv` は PATH、無ければ mise（`%LOCALAPPDATA%\mise\mise.exe`、無ければ `%USERPROFILE%\.local\bin\mise.exe`）から探す。見つからなければ非 0 で終わり、成功時刻は進まない。

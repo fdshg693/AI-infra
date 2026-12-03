@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 <#
-    ai-schedule から呼ばれるラッパー。アンブレラのルート（.umbrella-root）へ移ってから
+    automation の時刻トリガー（automation timer）から呼ばれるラッパー。アンブレラのルート（.umbrella-root）へ移ってから
     アップロードと取り込みを、同じロックのあいだに 1 回実行し、その終了コードを返す。
     タスクスケジューラの PATH には依存しない。検索は呼ばない。
 #>

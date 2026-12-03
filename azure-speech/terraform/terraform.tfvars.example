@@ -1,0 +1,11 @@
+# cp terraform.tfvars.example terraform.tfvars して値を埋める。
+# terraform.tfvars 自体は .gitignore 対象なのでコミットしないこと。
+
+# `az account show --query id -o tsv` の値
+subscription_id = "00000000-0000-0000-0000-000000000000"
+
+# グローバルに一意な Speech リソース名（英小文字・数字・ハイフン。custom subdomain にも使う）
+account_name = "azspeech-example"
+
+# resource_group_name（既定 rg-azspeech）・location（既定 southeastasia）・sku_name（既定 S0）は
+# 既定のままで良ければ省略可。無料枠で試すだけなら sku_name = "F0"（制約は README 参照）

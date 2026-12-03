@@ -1,0 +1,40 @@
+set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
+
+# Recipes run with this directory (infra/azure-speech) as cwd, so paths below are relative to it.
+# Prereq: `az login`, and terraform/terraform.tfvars (cp terraform/terraform.tfvars.example).
+# Never print the resource key: do not run `az cognitiveservices account keys list` by hand; use set-cli-key.
+
+tf_dir := "terraform"
+
+# List available recipes
+default:
+    @just --list
+
+# Terraform: init (downloads the azurerm provider)
+tf-init:
+    mise exec -- terraform -chdir={{tf_dir}} init
+
+# Terraform: validate the configuration (no Azure access needed after init)
+tf-validate:
+    mise exec -- terraform -chdir={{tf_dir}} validate
+
+# Terraform: show planned changes
+tf-plan:
+    mise exec -- terraform -chdir={{tf_dir}} plan
+
+# Terraform: apply (creates the resource group + Speech resource; S0 is billed per use)
+tf-apply:
+    mise exec -- terraform -chdir={{tf_dir}} apply
+
+# Terraform: destroy the resource group and Speech resource (the provider purges the soft-deleted account)
+tf-destroy:
+    mise exec -- terraform -chdir={{tf_dir}} destroy
+
+# Show the resource name / region / endpoint / SKU (no key)
+info:
+    mise exec -- terraform -chdir={{tf_dir}} output
+
+# e.g. `just set-cli-key`, `just set-cli-key --key-name key2`, `just set-cli-key --config ./other.toml`
+# Write key/region/endpoint into the azspeech global config (~/.config/azspeech/config.toml) without printing the key
+set-cli-key *args:
+    mise exec -- uv run --no-project python scripts/set_cli_key.py {{args}}
