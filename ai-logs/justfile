@@ -1,4 +1,6 @@
-set shell := ["C:/Program Files/Git/bin/bash.exe", "-uc"]
+# Recipes are bash. Windows uses Git Bash; set shell applies to every OS, so it must not point at a Windows path.
+set shell := ["bash", "-uc"]
+set windows-shell := ["C:/Program Files/Git/bin/bash.exe", "-uc"]
 
 # SSH key: ~/.ssh/ai_logs_ed25519 (dedicated key for the sakura cloud VM)
 # Prereq: terraform.tfvars must exist under terraform/ (see terraform/terraform.tfvars.example)
