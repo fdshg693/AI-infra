@@ -491,6 +491,15 @@ def find_uv() -> str | None:
     return path or None
 
 
+def export_env() -> dict[str, str]:
+    """Environment for the nested `uv run`. This script itself runs under `uv run --with-requirements`,
+    whose VIRTUAL_ENV makes the inner uv print a `warning:` line, and any warning keeps the success time
+    from advancing. Drop it so the export uses its own project environment quietly."""
+    env = dict(os.environ)
+    env.pop("VIRTUAL_ENV", None)
+    return env
+
+
 def _read_stderr(stream, sink: bytearray) -> None:
     for line in stream:
         sink.extend(line)
@@ -523,7 +532,9 @@ def upload_tool(
     ]
     if since:
         cmd.extend(["--since", since])
-    proc = subprocess.Popen(cmd, cwd=umbrella, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc = subprocess.Popen(
+        cmd, cwd=umbrella, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=export_env()
+    )
     stderr = bytearray()
     thread = threading.Thread(target=_read_stderr, args=(proc.stderr, stderr))
     thread.start()
