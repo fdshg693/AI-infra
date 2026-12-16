@@ -21,7 +21,7 @@ memo/
 temp/
 logs/
 *.log
-# skill-tools feedback (`--fb`)
+# skill-tools feedback (`skill-tools feedback add`)
 fb/
 
 # caches and local databases
