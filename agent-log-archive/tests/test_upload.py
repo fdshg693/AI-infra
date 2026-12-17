@@ -275,3 +275,11 @@ def test_tool_since_reads_stored_success(tmp_path: Path) -> None:
     upload.save_state(path, state)
     loaded = upload.load_state(path)
     assert loaded["tools"]["cursor"]["succeeded_at"] == "2026-11-26T01:02:03Z"
+
+
+def test_export_env_drops_virtual_env(monkeypatch):
+    monkeypatch.setenv("VIRTUAL_ENV", "/tmp/outer-env")
+    monkeypatch.setenv("KEEP_ME", "1")
+    env = upload.export_env()
+    assert "VIRTUAL_ENV" not in env
+    assert env["KEEP_ME"] == "1"

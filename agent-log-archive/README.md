@@ -34,15 +34,25 @@
 
 ## 毎日
 
-`schedule/job.example.yaml` の 1 ジョブを、手元の `workflow/automation/config/timer.yaml` にコピーする。`command` の `-File` の値はこの PC の `schedule/upload.ps1` の絶対パスにする。スクリプトへの引数は無い。見本の時刻はローカル 04:00 で、変えてよい。
+`schedule/job.example.yaml` の 1 ジョブを、手元の `workflow/automation/config/timer.yaml` にコピーする。`command` は OS ごとに次のようにする。スクリプトへの引数は無い。見本の時刻は PC が起動していることの多いローカル 14:00 で、変えてよい。
 
-反映は次まで。編集しただけではタスクスケジューラは変わらない。
+| OS         | `command`                                                 | 登録先                            |
+| ---------- | --------------------------------------------------------- | --------------------------------- |
+| Windows    | `powershell.exe … -File <schedule\upload.ps1 の絶対パス>` | タスクスケジューラ                |
+| macOS      | `['/bin/sh', '<schedule/upload.sh の絶対パス>']`          | LaunchAgent（GUI ログイン中だけ） |
+| Linux・WSL | `['/bin/sh', '<schedule/upload.sh の絶対パス>']`          | systemd `--user` のタイマー       |
+
+登録先は `sync` を実行した OS で決まる。上がるのはその OS から見えるログ。WSL の中で使っている Claude Code などのログは WSL で、Windows 側のツールのログは Windows で登録する。両方で登録してもよい。そのときは各クローンに `.env` を置く（同じ接続文字列でよい）。状態と検索 DB はクローンごとに別になる。
+
+反映は次まで。編集しただけではスケジューラーは変わらない。
 
 ```sh
 uv run automation timer sync workflow/automation/config/timer.yaml
 ```
 
-`upload.ps1` は自分の位置から親を辿って `.umbrella-root` を見つけ、そこをカレントにして `daily` を 1 回実行し、終了コードを返す。`daily` はアップロードのあと取り込みを続け、そのあいだ `temp/run.lock` を離さない。`uv` は PATH、無ければ mise（`%LOCALAPPDATA%\mise\mise.exe`、無ければ `%USERPROFILE%\.local\bin\mise.exe`）から探す。見つからなければ非 0 で終わり、成功時刻は進まない。
+`upload.ps1` と `upload.sh` は自分の位置から親を辿って `.umbrella-root` を見つけ、そこをカレントにして `daily` を 1 回実行し、終了コードを返す。`daily` はアップロードのあと取り込みを続け、そのあいだ `temp/run.lock` を離さない。`uv` は PATH から探す。`upload.ps1` は無ければ mise（`%LOCALAPPDATA%\mise\mise.exe`、無ければ `%USERPROFILE%\.local\bin\mise.exe`）から探す。`upload.sh` は無ければ `~/.local/bin`・`~/.cargo/bin`・`/opt/homebrew/bin`・`/usr/local/bin` の `uv`、それも無ければ同じ場所の mise から探す。見つからなければ非 0 で終わり、成功時刻は進まない。
+
+WSL のタイマーは WSL が動いているあいだだけ発火する。止まっていて逃した回は、次に WSL が起動したときに 1 回だけ走る。ログインしていない間も動かすには `loginctl enable-linger "$USER"`。出力は `journalctl --user -u <ユニット名>.service` で見る（ユニット名の求め方は [automation の README](../../workflow/automation/README.md#linux-の復旧)）。
 
 PC がオフの日は、次の成功までそのツールの `--since` が前回のままなので追いつく。`just upload` と `just ingest` も同じロックを使うので、同時には走らない。
 
