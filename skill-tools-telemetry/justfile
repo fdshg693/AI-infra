@@ -1,0 +1,43 @@
+set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
+
+# Recipes run with this directory (infra/skill-tools-telemetry) as cwd.
+# Prereq: AWS credentials, and terraform/terraform.tfvars (cp terraform/terraform.tfvars.example).
+
+manage := "mise exec -- uv run --no-project python scripts/manage.py"
+
+# List available recipes
+default:
+    @just --list
+
+# Terraform: connect to the shared state bucket
+init:
+    {{manage}} init
+
+# Terraform: validate without credentials or the state bucket
+validate:
+    mise exec -- terraform -chdir=terraform init -backend=false -input=false
+    mise exec -- terraform -chdir=terraform validate
+
+# Terraform: show the changes and save the plan for `just apply`
+plan:
+    {{manage}} plan
+
+# Terraform: apply the saved plan, only when it destroys nothing
+apply:
+    {{manage}} apply
+
+# Terraform: show the endpoint URL and table name
+info: init
+    mise exec -- terraform -chdir=terraform output
+
+# Terraform: destroy everything. Fails until prevent_destroy is removed by hand (see README)
+destroy: init
+    mise exec -- terraform -chdir=terraform destroy
+
+# Write every record to temp/export.jsonl (contains feedback text; gitignored)
+export:
+    {{manage}} export
+
+# Unit tests (no AWS)
+test:
+    mise exec -- uv run --no-project --python 3.14 --with pytest --with boto3 python -m pytest tests
