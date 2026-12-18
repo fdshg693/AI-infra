@@ -315,7 +315,7 @@ def acquire_lock(path: Path) -> int:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
             if not _steal_stale(path):
-                raise AlreadyRunning()
+                raise AlreadyRunning() from None
             continue
         os.write(fd, str(os.getpid()).encode())
         return fd

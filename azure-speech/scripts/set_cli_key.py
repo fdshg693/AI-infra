@@ -80,7 +80,9 @@ def toml_str(value: str) -> str:
 def update_config(text: str, values: dict[str, str]) -> str:
     """Replace or insert top-level `key = ...` lines, keeping every other line as is."""
     lines = text.splitlines()
-    first_table = next((i for i, l in enumerate(lines) if l.lstrip().startswith("[")), len(lines))
+    first_table = next(
+        (i for i, line in enumerate(lines) if line.lstrip().startswith("[")), len(lines)
+    )
     top, rest = lines[:first_table], lines[first_table:]
     remaining = dict(values)
     for i, line in enumerate(top):
