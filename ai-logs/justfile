@@ -15,6 +15,8 @@ archive_reqs := docker_dir + "/archive-exporter/requirements.txt"
 # Azure Blob archive resources live in their own root module/state (needs `az login`, not the sakura API key),
 # so `just tf-destroy` never touches the archive. Prereq: terraform/archive/terraform.tfvars.
 archive_tf_dir := tf_dir + "/archive"
+# Standard-library scripts. Not the bare `python`: macOS does not have it, and --no-project keeps uv from syncing the umbrella workspace.
+python := "uv run --quiet --no-project --python '>=3.11' python"
 
 # List available recipes
 default:
@@ -75,11 +77,11 @@ stats:
 
 # Fetch recent logs straight from Loki (no Grafana/tunnel/password needed). e.g. `just logs 15m 200 claude-code`
 logs since="1h" limit="200" service="":
-    @python {{scripts_dir}}/fetch_logs.py --server-ip $(terraform -chdir={{tf_dir}} output -raw server_ip_address) --ssh-key {{ssh_key}} logs --since {{since}} --limit {{limit}} --service "{{service}}"
+    @{{python}} {{scripts_dir}}/fetch_logs.py --server-ip $(terraform -chdir={{tf_dir}} output -raw server_ip_address) --ssh-key {{ssh_key}} logs --since {{since}} --limit {{limit}} --service "{{service}}"
 
 # List every service_name Loki has ever seen (useful to check if a given tool has ever sent anything)
 log-services:
-    @python {{scripts_dir}}/fetch_logs.py --server-ip $(terraform -chdir={{tf_dir}} output -raw server_ip_address) --ssh-key {{ssh_key}} list-services
+    @{{python}} {{scripts_dir}}/fetch_logs.py --server-ip $(terraform -chdir={{tf_dir}} output -raw server_ip_address) --ssh-key {{ssh_key}} list-services
 
 # E2E-verify Collector -> Loki -> Grafana using a synthetic curl'd OTLP log (no AI CLI involved)
 verify-pipeline:
@@ -149,21 +151,34 @@ archive-pull *args:
 archive-search *args:
     uv run --with-requirements {{archive_reqs}} python {{archive_script}} search "$@"
 
-# --- Local dev machine client env (Claude Code OTLP export) ---
+# --- Local dev machine client settings (Claude Code / Codex CLI OTLP export) ---
 # Prereq: .env must exist in this directory with SERVER_IP / OTLP_AUTH_TOKEN filled in
-# (cp .env.example .env, then fill via `just ip` / `just show-secrets`).
+# (cp .env.example .env; see docs/client-setup.md for where the values come from).
 # just is a thin wrapper; the actual logic lives in scripts/client_env.py.
 
 # Print the Claude Code OTLP env vars for the CURRENT shell only (temporary): eval "$(just env-emit bash)", or `just env-emit pwsh | Invoke-Expression` in PowerShell
-env-emit shell="pwsh":
-    @python {{scripts_dir}}/client_env.py emit --shell {{shell}}
+env-emit shell=(if os_family() == "windows" { "pwsh" } else { "bash" }):
+    @{{python}} {{scripts_dir}}/client_env.py emit --shell {{shell}}
 
 # Merge the Claude Code OTLP env vars into the "env" key of ~/.claude/settings.json (shared by the CLI and the VS Code extension).
-# target: all (Windows + WSL) | windows | wsl. distro: the WSL distro. Also deletes the legacy Windows User env vars.
+# target: auto (Windows: Windows + WSL, elsewhere: this OS) | local (this OS) | windows | wsl | all | managed (Claude Code's managed settings
+# of this OS, for machines that sync settings.json; needs admin rights). distro: the WSL distro. Also deletes the legacy Windows User env vars.
 # Running Claude Code sessions (an open VS Code window, a running `claude`) must be restarted to pick it up.
-env-install target="all" distro="Ubuntu-24.04":
-    @python {{scripts_dir}}/client_env.py install --target {{target}} --distro {{distro}}
+env-install target="auto" distro="Ubuntu-24.04":
+    @{{python}} {{scripts_dir}}/client_env.py install --target {{target}} --distro {{distro}}
 
-# Remove those keys from ~/.claude/settings.json on the target(s) (and the legacy Windows User env vars)
-env-purge target="all" distro="Ubuntu-24.04":
-    @python {{scripts_dir}}/client_env.py purge --target {{target}} --distro {{distro}}
+# Remove those keys from the target(s) (and the legacy Windows User env vars)
+env-purge target="auto" distro="Ubuntu-24.04":
+    @{{python}} {{scripts_dir}}/client_env.py purge --target {{target}} --distro {{distro}}
+
+# Add [otel] to ~/.codex/config.toml of this OS (run it inside WSL for WSL). Stops if a different [otel] is already there.
+codex-install:
+    @{{python}} {{scripts_dir}}/client_env.py codex-install
+
+# Remove the [otel] that codex-install wrote
+codex-purge:
+    @{{python}} {{scripts_dir}}/client_env.py codex-purge
+
+# Unit tests (temporary home; nothing is sent)
+test:
+    uv run --no-project --python '>=3.11' --with pytest python -m pytest tests
