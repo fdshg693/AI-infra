@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 import repos
 from errors import invalid
@@ -13,6 +14,7 @@ MAX_TEXT_BYTES = 20 * 1024
 MAX_REPO_CHARS = 512
 MAX_BRANCH_CHARS = 255
 MAX_SUBMODULES = 100
+AUDIENCES = ("human", "ai")
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _DEVICE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
@@ -89,7 +91,7 @@ def target(value: object) -> dict:
     """The conditions that were given. An empty target matches every environment."""
 
     value = obj({} if value is None else value, "target")
-    if unknown := set(value) - {"repo", "device", "branch"}:
+    if unknown := set(value) - {"repo", "device", "branch", "audience"}:
         # A misspelled condition would silently widen the target.
         raise invalid(f"target: {len(unknown)} unknown field(s)")
     result = {}
@@ -99,7 +101,29 @@ def target(value: object) -> dict:
         result["device"] = device_name(value["device"], "target.device")
     if value.get("branch") is not None:
         result["branch"] = text(value["branch"], "target.branch", max_chars=MAX_BRANCH_CHARS)
+    if value.get("audience") is not None:
+        if value["audience"] not in AUDIENCES:
+            raise invalid("target.audience: must be " + " or ".join(AUDIENCES))
+        result["audience"] = value["audience"]
     return result
+
+
+def not_before(value: object) -> str | None:
+    """A time as the text of ``store.timestamp``, because the two are compared as text.
+
+    The past is accepted: a resend can arrive after the time it names.
+    """
+
+    if value is None:
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+        if moment.tzinfo is None:
+            raise ValueError
+        moment = moment.astimezone(UTC)
+    except (TypeError, ValueError, OverflowError):
+        raise invalid("not_before: must be an ISO 8601 time with a UTC offset") from None
+    return moment.isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
 def session(value: object) -> Session:

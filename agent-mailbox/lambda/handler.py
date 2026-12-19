@@ -68,6 +68,7 @@ def _create(call: Call) -> dict:
         validate.title(call.body.get("title")),
         validate.text(call.body.get("body"), "body"),
         validate.target(call.body.get("target")),
+        validate.not_before(call.body.get("not_before")),
     )
 
 
@@ -82,12 +83,20 @@ def _write(call: Call) -> dict:
     else:
         id_name = "claim_id" if action == "claim" else "message_id"
         required = states.ACTIONS[action][2]
+    target, not_before = call.body.get("target"), call.body.get("not_before")
+    # Ignoring these would tell somebody else, or too early, without anyone noticing.
+    if target is not None and action not in states.TAKES_TARGET:
+        raise invalid(f"target: cannot be given to {action}")
+    if not_before is not None and action not in states.TAKES_TIME:
+        raise invalid(f"not_before: cannot be given to {action}")
     return mailbox.write(
         call.actor,
         request_id,
         action,
         validate.uuid(call.body.get(id_name), id_name),
         validate.text(call.body.get("body"), "body", required=required),
+        None if target is None else validate.target(target),
+        validate.not_before(not_before),
     )
 
 
@@ -108,6 +117,7 @@ def _edit(call: Call) -> dict:
         "title": validate.title,
         "body": lambda value: validate.text(value, "body"),
         "target": validate.target,
+        "not_before": validate.not_before,
     }
     changes = {name: check(call.body[name]) for name, check in checks.items() if name in call.body}
     return mailbox.edit(call.arguments[0], version, changes)
