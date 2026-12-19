@@ -1,0 +1,56 @@
+set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
+
+# Recipes run with this directory (infra/agent-mailbox) as cwd.
+# Prereq: AWS credentials, and terraform/terraform.tfvars (cp terraform/terraform.tfvars.example).
+
+manage := "mise exec -- uv run --no-project python scripts/manage.py"
+manage_aws := "mise exec -- uv run --no-project --python 3.14 --with boto3 python scripts/manage.py"
+
+# List available recipes
+default:
+    @just --list
+
+# Terraform: connect to the shared state bucket
+init:
+    {{manage}} init
+
+# Terraform: validate without credentials or the state bucket
+validate:
+    mise exec -- terraform -chdir=terraform init -backend=false -input=false
+    mise exec -- terraform -chdir=terraform validate
+
+# Terraform: show the changes and save the plan for `just apply`
+plan:
+    {{manage}} plan
+
+# Terraform: apply the saved plan, only when it destroys nothing
+apply:
+    {{manage}} apply
+
+# Show the URL and the resource names
+info:
+    {{manage}} info
+
+# Create the web UI user (asks for the email address; the temporary password is mailed)
+user-create:
+    {{manage_aws}} user-create
+
+# List the devices
+devices:
+    @{{manage_aws}} devices
+
+# Register a device and print its token once
+device-register name:
+    @{{manage_aws}} device-register {{name}}
+
+# Issue a new token for a device (the old one stops working) and print it once
+device-token name:
+    @{{manage_aws}} device-token {{name}}
+
+# Revoke a device
+device-revoke name:
+    @{{manage_aws}} device-revoke {{name}}
+
+# Unit tests (no AWS)
+test:
+    mise exec -- uv run --no-project --python 3.14 --with pytest --with "moto[dynamodb]" python -m pytest tests

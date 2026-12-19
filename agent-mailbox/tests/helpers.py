@@ -1,0 +1,113 @@
+"""A fake clock and callers for the handler."""
+
+import json
+import uuid
+from pathlib import Path
+
+import devices
+import handler
+
+ROOT = Path(__file__).resolve().parents[1]
+AI = "https://github.com/fdshg693/AI.git"
+TOOLS = "git@github.com:fdshg693/AI-tools.git"
+
+
+class Clock:
+    """Time that moves one second per reading, so that everything has an order."""
+
+    def __init__(self):
+        self.now = 1_800_000_000.0
+
+    def time(self):
+        self.now += 1
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def new_id():
+    return str(uuid.uuid4())
+
+
+class Api:
+    """Calls the handler as API Gateway does."""
+
+    def __init__(self):
+        self.tokens = {}
+
+    def raw(self, method, path, body=None, headers=None, claims=None, query=None):
+        event = {
+            "rawPath": path,
+            "requestContext": {"http": {"method": method}},
+            "headers": headers or {},
+        }
+        if body is not None:
+            event["body"] = body if isinstance(body, str) else json.dumps(body)
+        if query:
+            event["queryStringParameters"] = query
+        if claims is not None:
+            event["requestContext"]["authorizer"] = {"jwt": {"claims": claims}}
+        response = handler.lambda_handler(event, None)
+        return response["statusCode"], json.loads(response["body"])
+
+    def ui(self, method, path, body=None, query=None):
+        return self.raw(method, "/api/ui" + path, body, claims={"token_use": "access"}, query=query)
+
+    def device(self, name, *, origin=AI, submodules=(), branch="main", agent="claude"):
+        if name not in self.tokens:
+            self.tokens[name] = devices.register(name)["token"]
+        return Device(
+            self,
+            name,
+            {
+                "origin": origin,
+                "submodules": list(submodules),
+                "branch": branch,
+                "agent": agent,
+            },
+        )
+
+
+class Device:
+    """One session on a device."""
+
+    def __init__(self, api, name, session):
+        self.api, self.name, self.session = api, name, session
+
+    def headers(self):
+        return {
+            "authorization": f"Bearer {self.api.tokens[self.name]}",
+            "x-agent-mailbox-device": self.name,
+        }
+
+    def get(self, path, **query):
+        return self.api.raw("GET", "/api/device" + path, headers=self.headers(), query=query)
+
+    def post(self, path, **body):
+        return self.api.raw(
+            "POST", "/api/device" + path, {"session": self.session} | body, self.headers()
+        )
+
+    def send(self, title="title", body="body", **target):
+        status, payload = self.post("/requests", id=new_id(), title=title, body=body, target=target)
+        assert status == 200, payload
+        return payload["request"]["id"]
+
+    def act(self, request_id, action, body="text", message_id=None):
+        name = "claim_id" if action == "claim" else "message_id"
+        fields = {name: message_id or new_id()} | ({} if action == "claim" else {"body": body})
+        return self.post(f"/requests/{request_id}/{action}", **fields)
+
+    def inbox(self):
+        status, payload = self.post("/inbox")
+        assert status == 200, payload
+        return payload
+
+    def open_ids(self):
+        return [request["id"] for request in self.inbox()["open"]]
+
+    def reply_kinds(self):
+        return [
+            message["kind"] for reply in self.inbox()["replies"] for message in reply["messages"]
+        ]
