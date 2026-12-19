@@ -136,7 +136,7 @@ Loki + Grafana + OTel Collector を 1コア/1GB の VM で同時稼働させる�
 
 ## AWS の受け口（VM の後継）
 
-VM を置き換えるための受け口。**まだ端末の送信先ではない**（今の送信先は VM のまま）。
+VM を置き換える受け口。`just env-install`・`just codex-install` はここを送信先に書く。VM は、まだ切り替えていない端末のために動かしている。
 
 ```text
 OTLP/HTTP（JSON）+ Bearer ─▶ Lambda Function URL ─▶ 受信 Lambda ─▶ S3  otlp/yyyy/mm/dd/<本文の sha256>.json.gz
@@ -199,7 +199,7 @@ GROUP BY ALL ORDER BY usd DESC;
 
 ## 端末側の設定
 
-**端末ごとに要る。** Claude Code を使うすべての端末と、Codex CLI を使う端末で行う。無いとエラーも出ずに、その端末のログだけが届かない。要るのは `.env` の 2 つの値（送信先とトークン）だけで、Terraform の状態や SSH 鍵は要らない。
+**端末ごとに要る。** Claude Code を使うすべての端末と、Codex CLI を使う端末で行う。無いとエラーも出ずに、その端末のログだけが届かない。要るのは `.env` の 2 つの値（`INGEST_ENDPOINT`・`INGEST_TOKEN`）だけで、Terraform の状態や AWS の認証情報は要らない。
 
 手順は [docs/client-setup.md](docs/client-setup.md)。設定の中身は次節。
 
@@ -207,8 +207,8 @@ GROUP BY ALL ORDER BY usd DESC;
 
 ### Claude Code
 
-- 送信先は `https://<VMのIP>:4318`、プロトコルは OTLP/HTTP（`http/protobuf`）。gRPC は IP 証明書の TLS で失敗するので使わない（上記「セキュリティ・アクセス制御」）
-- 変数は `infra/ai-logs/.env`（`SERVER_IP` / `OTLP_AUTH_TOKEN`）から [`scripts/client_env.py`](scripts/client_env.py) が作り、`just env-install` で `~/.claude/settings.json` の `env` に入れる（Windows では WSL の中にも入れる）。`settings.json` を同期している端末では、Claude Code の管理者設定に入れる（`just env-install managed`）。CLI と VS Code 拡張で共有され、起動のされ方に関係なく効くため、Windows のユーザー環境変数や `claudeCode.environmentVariables` は使わない
+- 送信先は [AWS の受け口](#aws-の受け口vm-の後継)、プロトコルは OTLP/HTTP の JSON（`http/json`）
+- 変数は `infra/ai-logs/.env`（`INGEST_ENDPOINT` / `INGEST_TOKEN`）から [`scripts/client_env.py`](scripts/client_env.py) が作り、`just env-install` で `~/.claude/settings.json` の `env` に入れる（Windows では WSL の中にも入れる）。`settings.json` を同期している端末では、Claude Code の管理者設定に入れる（`just env-install managed`）。CLI と VS Code 拡張で共有され、起動のされ方に関係なく効くため、Windows のユーザー環境変数や `claudeCode.environmentVariables` は使わない
 - 手順・VS Code と WSL の確認・動作確認・トラブルシュートは [docs/client-setup.md](docs/client-setup.md)
 - 何が送られ、Loki に何が残るか（イベント・属性・本文の伏せられ方・LogQL の例）は [docs/telemetry-data.md](docs/telemetry-data.md)。Loki でインデックス化されるラベルは `service_name`（`claude-code`）だけで、ほかの属性は structured metadata
 
@@ -221,14 +221,18 @@ GROUP BY ALL ORDER BY usd DESC;
 environment = "production"
 log_user_prompt = false
 
+[otel.tool_result]
+max_bytes = 0
+
 [otel.exporter.otlp-http]
-endpoint = "https://<VMのIP>:4318/v1/logs"
-protocol = "binary"
-headers = { "Authorization" = "Bearer <OTLP_AUTH_TOKENの値>" }
+endpoint = "<INGEST_ENDPOINTの値>/v1/logs"
+protocol = "json"
+headers = { "Authorization" = "Bearer <INGEST_TOKENの値>" }
 ```
 
-- **`endpoint` には信号別のパス（ログなら `/v1/logs`）まで明示すること**。Codex CLI 0.143.0で検証したところ、ベースURLのみ（例: `https://<VMのIP>:4318`）だとログエクスポーターがパスを自動付与せず、Collector側で404になり送信に失敗した
-- この形の設定で、Codex CLI 0.166.0 がログを `/v1/logs` へ Bearer Token 付きで送ることを、手元の平文の受け口で確かめた（2026-12-19）。TLS 化後の本基盤への送信はまだ確かめていない
+- **`endpoint` には信号別のパス（ログなら `/v1/logs`）まで明示すること**。Codex CLI 0.143.0で検証したところ、ベースURLのみだとログエクスポーターがパスを自動付与せず、404になり送信に失敗した
+- `max_bytes = 0` は、コマンドの出力を送らないための設定。引数は残る（[docs/telemetry-data.md](docs/telemetry-data.md#codex-の場合)）
+- この設定で、codex-cli 0.179.0 のログが S3 に届き、出力の本文が載らないことを確かめた（2026-12-20、macOS）
 - `otel.exporter.<id>.headers`（`map<string,string>`）でカスタムヘッダーを指定できる。キー名は任意なので `Authorization` に `Bearer <token>` を指定すればBearer Token認証に対応できる
 - 0.143.0時点でOTLPメトリクスのエクスポート自体は成功する（`HttpMetricsClient.ExportSucceeded`）が、本基盤のCollector設定は `logs` パイプラインのみのため、メトリクスは受信されても破棄される
 - Loki に取り込まれた際の `service_name` ラベル値は `codex_exec`（`codex exec` サブコマンドで検証したため。対話モードでの値は未検証）
@@ -265,7 +269,7 @@ headers = { "Authorization" = "Bearer <OTLP_AUTH_TOKENの値>" }
 | `just verify-otlp-auth`                            | OTLPエンドポイント（`https://<IP>:4318`）のトークン必須化を確認（401期待。証明書の検証込み）                                                                                                                                                                         |
 | `just verify-tls`                                  | 4318 の証明書（発行者・期限・SAN の IP）を表示し、4317 が閉じていること・平文 HTTP が Collector に届かない（Caddy の 400）ことを確認                                                                                                                                 |
 | `just verify-pipeline`                             | 合成ログを `https://<IP>:4318/v1/logs` に送り Loki まで届くかを確認（AI CLI を使わない）                                                                                                                                                                             |
-| `just verify-client`                               | 実際の `claude -p` を一時 `--settings` ファイル付きで実行し、送信できたかを debug ログと Loki で確認                                                                                                                                                                 |
+| `just verify-client`                               | 実際の `claude -p` を一時 `--settings` ファイル付きで実行し、そのセッションのログが S3 に届いたかを確認                                                                                                                                                              |
 | `just verify-grafana-private`                      | Grafanaが外部非公開であることを確認                                                                                                                                                                                                                                  |
 | `just env-emit [bash\|pwsh]`                       | Claude Code用OTLP環境変数をCURRENTシェル向けに出力（一時追加、evalして使う）                                                                                                                                                                                         |
 | `just env-install [target] [distro]`               | 上記を `~/.claude/settings.json` の `env` にマージ（永続追加）。既定は Windows なら Windows と WSL、ほかは実行した OS。`managed` で Claude Code の管理者設定に入れる                                                                                                 |
@@ -282,7 +286,7 @@ headers = { "Authorization" = "Bearer <OTLP_AUTH_TOKENの値>" }
 5. `just provision` でDocker導入 → `just vm-env` で `.env`（`OTLP_AUTH_TOKEN` / `GRAFANA_ADMIN_PASSWORD`）を生成 → `just deploy` で `docker/` を配置・起動
 6. `just verify-tls` / `just verify-otlp-auth` / `just verify-grafana-private` / `just stats` で動作確認（初回の証明書取得は数秒。試行を繰り返すときは VM の `.env` に `ACME_CA=https://acme-staging-v02.api.letsencrypt.org/directory` を入れて staging で試し、通ったら消して `docker compose up -d caddy`。volume `caddy-data` は消さない）
 7. `just tunnel` を張った状態で `just show-secrets` を確認しつつ <http://localhost:3000> にログイン
-8. ローカル開発マシン側: [docs/client-setup.md](docs/client-setup.md) の手順で `.env` を用意して `just env-install`（Claude Code）と `just codex-install`（Codex CLI）
+8. ローカル開発マシン側: [docs/client-setup.md](docs/client-setup.md) の手順で `.env` を用意して `just env-install`（Claude Code。送信先は AWS の受け口）と `just codex-install`（Codex CLI）
 9. アーカイブ: `terraform/archive/terraform.tfvars` を作る → `just archive-tf-init` → `just archive-tf-apply` → `just archive-env` → `just deploy` → `just archive-backfill` → `just archive-list`（詳細は上記「アーカイブの使い方」）
 
 `docker/` の内容を更新した場合は `just deploy` を再実行するだけでよい（ローカルの `docker/.env` は転送せず、VM 上の `/opt/ai-logs/.env` は上書きしない）。ただし `loki-config.yaml` / `Caddyfile` のような bind mount された設定ファイルだけの変更では Compose がコンテナを再作成しないため、`docker compose restart loki`（または `caddy`）を別途実行する。`archive-exporter` は Dockerfile があるので、スクリプトや依存を変えたあとの `deploy` はイメージをビルドし直す。
@@ -354,7 +358,7 @@ just archive-pull --all                                             # 全日付�
 - Claude Codeの `OTEL_*` 環境変数は、Bashツール・hook・MCPサーバーなど子プロセスには伝播しない（CLI本体のイベントのみ計装対象）
 - Codex CLIの `endpoint` は信号別パス（`/v1/logs`）まで明示しないと404になる（上記「Codex CLI」参照）
 - 1コア/1GBプランでは `dnf install` の依存解決だけでOOM Killed（exit 137）になることがあるため、`just provision` は先にswapfile（1GB）を作成してから `dnf` を実行する
-- Claude Code の OTLP は gRPC だと IP 証明書の TLS で失敗する（`14 UNAVAILABLE ... ERR_INVALID_ARG_VALUE: The property 'options.servername' ...`）。`http/protobuf` で 4318 に送る（上記「セキュリティ・アクセス制御」）
+- Claude Code の OTLP は gRPC だと IP 証明書の TLS で失敗する（`14 UNAVAILABLE ... ERR_INVALID_ARG_VALUE: The property 'options.servername' ...`）。今の受け口には `http/json` で送る
 - Caddy の `default_sni` は外せない。IP 宛ての接続は SNI を送らず、コンテナ内のローカルアドレスは compose ネットワークの IP なので、無いと証明書が見つからず TLS ハンドシェイクが失敗する
 - `~/.claude/settings.json` の `env` はプロセスの環境変数より優先される。単発で別の送信先を試すときは、環境変数ではなく `claude --settings <一時ファイル>` で渡す（`verify_client.sh` がそうしている）
 - PowerShell で `[Environment]::SetEnvironmentVariable(name, $null, "User")` を呼ぶと `$null` が空文字になり、変数は消えずに空値で残る。消すときは `[NullString]::Value` を渡す（`client_env.py` の旧方式ユーザー環境変数の削除）

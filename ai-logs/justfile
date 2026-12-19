@@ -88,7 +88,7 @@ log-services:
 verify-pipeline:
     bash {{scripts_dir}}/verify_pipeline.sh
 
-# E2E-verify the REAL `claude` CLI sends telemetry that reaches Loki (env vars passed explicitly, not relying on ambient shell)
+# E2E-verify the REAL `claude` CLI sends telemetry that reaches S3 (settings passed explicitly; without AWS credentials only the client side is checked)
 verify-client:
     bash {{scripts_dir}}/verify_client.sh
 
@@ -198,7 +198,7 @@ list *args:
     @{{logs}} list "$@"
 
 # --- Local dev machine client settings (Claude Code / Codex CLI OTLP export) ---
-# Prereq: .env must exist in this directory with SERVER_IP / OTLP_AUTH_TOKEN filled in
+# Prereq: .env must exist in this directory with INGEST_ENDPOINT / INGEST_TOKEN filled in
 # (cp .env.example .env; see docs/client-setup.md for where the values come from).
 # just is a thin wrapper; the actual logic lives in scripts/client_env.py.
 
