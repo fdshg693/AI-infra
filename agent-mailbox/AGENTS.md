@@ -52,4 +52,4 @@
 - 取り直しで入力中の欄とトークンの表示を消さない。
 - 送り直しは同じ ID で行い、内容を直したら別の ID にする（`js/api.js` の `idPerContent`）。端末の登録・再発行と編集は、結果が変わるので自動で送り直さない。
 - 定期的な取得を足さない。流量制限は API 全体で毎秒 1 件。
-- 状態ごとの操作は `js/logic.js` の `ACTIONS`。`lambda/states.py` を変えたらここも直す。
+- 状態ごとの操作は `js/logic.js` の `ACTIONS`、宛先を省いたときの説明は `omittedTargetText`。`lambda/states.py` を変えたらここも直す。

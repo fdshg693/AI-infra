@@ -1,7 +1,25 @@
 import { idPerContent } from '../api.js';
-import { bodyText, errorText, facts, field, h, time, whileDisabled } from '../dom.js';
-import { actionsFor, KIND_LABELS, partyText, STATUS_LABELS, targetText } from '../logic.js';
-import { requestFields } from './form.js';
+import {
+  bodyText,
+  errorText,
+  facts,
+  field,
+  h,
+  statusBadges,
+  time,
+  whileDisabled,
+} from '../dom.js';
+import {
+  actionsFor,
+  KIND_LABELS,
+  messageToRead,
+  omittedTargetText,
+  partyText,
+  REPLY,
+  STATUS_LABELS,
+  targetText,
+} from '../logic.js';
+import { requestFields, targetFields, timeField } from './form.js';
 
 export function detailView({ api, root, alive, go, report, route }) {
   const { id } = route;
@@ -10,6 +28,7 @@ export function detailView({ api, root, alive, go, report, route }) {
   const buttons = h('div', { class: 'buttons' });
   const message = h('div');
   const text = h('textarea', { name: 'message', rows: 5 });
+  const addressing = addressingFields(() => api.devices().then((result) => result.devices));
   const ids = idPerContent();
   const read = new Set(); // この画面で既読にしたメッセージ
   let request = null;
@@ -20,6 +39,7 @@ export function detailView({ api, root, alive, go, report, route }) {
     'form',
     { class: 'card', hidden: true, onsubmit: (event) => event.preventDefault() },
     field('メッセージ', text, '完了と却下には、結果や理由が必要です。'),
+    addressing.elements,
     message,
     buttons,
   );
@@ -39,6 +59,7 @@ export function detailView({ api, root, alive, go, report, route }) {
       if (!editing) renderHead();
       renderThread(detail.messages);
       renderButtons();
+      addressing.explain(omittedTargetText(request));
       composer.hidden = false;
       await markRead(detail.messages);
     } catch (error) {
@@ -49,12 +70,11 @@ export function detailView({ api, root, alive, go, report, route }) {
   }
 
   async function markRead(messages) {
-    const fresh = messages
-      .filter((item) => item.author.kind !== 'web' && !read.has(item.id))
-      .map((item) => item.id);
-    if (!fresh.length) return;
-    await api.markRead(id, fresh);
-    for (const messageId of fresh) read.add(messageId);
+    const item = messageToRead(messages);
+    if (!item || read.has(item.id)) return;
+    const result = await api.markRead(id, [item.id]);
+    // 時刻付きで 0 件なら、サーバーの時計ではまだ時刻前かもしれない。次の取り直しで送り直す
+    if (result.read || !item.not_before) read.add(item.id);
   }
 
   function renderHead() {
@@ -63,11 +83,12 @@ export function detailView({ api, root, alive, go, report, route }) {
         'div',
         { class: 'heading' },
         h('h1', {}, request.title),
-        h('span', { class: `badge ${request.status}` }, STATUS_LABELS[request.status]),
+        h('span', { class: 'badges' }, statusBadges(request)),
       ),
       facts(
         [
           ['宛先', targetText(request.target)],
+          request.not_before && ['受信可能', time(request.not_before)],
           ['送信', [partyText(request.sender), ' · ', time(request.created_at)]],
           request.claimer && [
             '着手',
@@ -102,6 +123,8 @@ export function detailView({ api, root, alive, go, report, route }) {
             h('span', { class: 'badge' }, KIND_LABELS[item.kind] ?? item.kind),
             h('span', {}, partyText(item.author)),
             time(item.created_at),
+            item.target && h('span', {}, `宛先: ${targetText(item.target)}`),
+            item.not_before && h('span', {}, '受信可能: ', time(item.not_before)),
           ),
           item.body && bodyText(item.body),
         ),
@@ -110,14 +133,13 @@ export function detailView({ api, root, alive, go, report, route }) {
   }
 
   function renderButtons() {
-    const reply = { name: 'messages', label: '返信する', needsBody: true };
     buttons.replaceChildren(
-      ...[reply, ...actionsFor(request.status)].map((action) =>
+      ...[REPLY, ...actionsFor(request.status)].map((action) =>
         h(
           'button',
           {
             type: 'button',
-            class: action === reply && 'primary',
+            class: action === REPLY && 'primary',
             onclick: () => write(action),
           },
           action.label,
@@ -134,13 +156,27 @@ export function detailView({ api, root, alive, go, report, route }) {
       text.focus();
       return;
     }
+    const extra = addressing.read();
+    const problem =
+      (!extra && '受信可能時刻を最後まで入力するか、空にしてください。') ||
+      (extra.target && !action.takesTarget && `「${action.label}」では宛先を指定できません。`) ||
+      (extra.not_before &&
+        !action.takesTime &&
+        `「${action.label}」では受信可能時刻を指定できません。`);
+    if (problem) {
+      message.replaceChildren(errorText(new Error(problem)));
+      addressing.open();
+      return;
+    }
     if (action.confirm && !confirm(action.confirm)) return;
     whileDisabled(composer, async () => {
       await api.write(id, action.name, {
-        message_id: ids.of([action.name, body]),
+        message_id: ids.of([action.name, body, extra]),
         body,
+        ...extra,
       });
       ids.sent();
+      addressing.clear(extra);
       if (text.value.trim() === body) text.value = '';
       if (alive()) await load();
     }).catch((error) => {
@@ -214,6 +250,63 @@ export function detailView({ api, root, alive, go, report, route }) {
   return { refresh: load };
 }
 
+/** 返信などの宛先と受信可能時刻。閉じておき、初めて開いたときに端末の一覧を取る。 */
+function addressingFields(devices) {
+  const label = h('summary');
+  const hint = h('p', { class: 'muted' });
+  const inputs = h('div', { class: 'addressing' });
+  const details = h('details', { ontoggle: fill, oninput: summarize }, label, inputs);
+  let fields = null;
+
+  function fill() {
+    if (!details.open || fields) return;
+    fields = {
+      target: targetFields({}, devices(), '宛先（指定すると、省いたときの届け先の代わりになります）'),
+      time: timeField(null),
+    };
+    inputs.replaceChildren(fields.target.element, fields.time.element);
+  }
+
+  /** 指定したものだけを返す。空の宛先は「どこでも」になるので送らない。時刻が書きかけなら null。 */
+  function read() {
+    if (!fields) return {};
+    if ([...inputs.querySelectorAll('input')].some((input) => !input.validity.valid)) return null;
+    const target = fields.target.read();
+    const notBefore = fields.time.read();
+    return {
+      ...(Object.keys(target).length && { target }),
+      ...(notBefore && { not_before: notBefore }),
+    };
+  }
+
+  // 閉じていても、指定が残っていることが分かるようにする
+  function summarize() {
+    const extra = read();
+    const given = !extra || Object.keys(extra).length > 0;
+    label.textContent = `宛先と受信可能時刻（${given ? '指定あり' : '任意'}）`;
+  }
+
+  summarize();
+  return {
+    elements: [hint, details],
+    read,
+    explain: (text) => {
+      hint.textContent = text;
+    },
+    open: () => {
+      details.open = true;
+    },
+    /** 送った内容のままなら空に戻す。送る間に直した入力は残す。 */
+    clear: (sent) => {
+      if (JSON.stringify(read()) !== JSON.stringify(sent)) return;
+      fields = null;
+      inputs.replaceChildren();
+      details.open = false;
+      summarize();
+    },
+  };
+}
+
 const latestContent = (request) =>
   h(
     'section',
@@ -222,6 +315,7 @@ const latestContent = (request) =>
     facts([
       ['件名', request.title],
       ['宛先', targetText(request.target)],
+      ['受信可能', request.not_before ? time(request.not_before) : 'すぐ'],
     ]),
     bodyText(request.body),
   );

@@ -194,6 +194,16 @@ fieldset {
 legend {
   font-size: 0.9rem;
 }
+summary {
+  cursor: pointer;
+}
+.addressing {
+  display: grid;
+  gap: 12px;
+}
+.addressing:not(:empty) {
+  margin-top: 12px;
+}
 .filter {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -224,7 +234,8 @@ legend {
 .requests:empty {
   display: none;
 }
-.request-title {
+.request-title,
+.badges {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -253,6 +264,11 @@ dd {
 }
 .badge.done {
   color: var(--ok);
+}
+.badge.waiting {
+  color: var(--surface);
+  background: var(--warn);
+  border-color: var(--warn);
 }
 .badge.new {
   color: var(--on-accent);
