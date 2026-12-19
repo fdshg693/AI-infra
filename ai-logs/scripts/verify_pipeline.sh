@@ -45,7 +45,7 @@ fi
 
 echo "[2/2] waiting 5s, then querying Loki for service_name=${MARKER} ..."
 sleep 5
-python "$(dirname "$0")/fetch_logs.py" --server-ip "$SERVER_IP" --ssh-key "$SSH_KEY" logs --since 5m --service "$MARKER"
+uv run --quiet --no-project --python '>=3.11' python "$(dirname "$0")/fetch_logs.py" --server-ip "$SERVER_IP" --ssh-key "$SSH_KEY" logs --since 5m --service "$MARKER"
 
 echo
 echo "If a line above shows '${MARKER}', the Collector -> Loki -> Grafana pipeline is healthy."
