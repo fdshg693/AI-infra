@@ -1,0 +1,131 @@
+// /api/ui の呼び出し。
+
+const RETRY_WAITS_MS = [1000, 2500]; // 流量制限は毎秒 1 件
+
+const MESSAGES = {
+  unknown_device: '宛先の端末が登録されていないか、失効しています。',
+  too_large: '送る内容が大きすぎます。',
+  not_found: '見つかりません。削除されたか、期限が切れています。',
+  version_conflict: 'ほかから更新されました。',
+  id_conflict: '同じ ID がすでに使われています。画面を開き直してください。',
+  thread_full: '返信の上限に達しました。新しい依頼を作ってください。',
+  device_exists: 'その端末名は登録済みです。トークンを再発行してください。',
+  busy: '更新が重なりました。もう一度お試しください。',
+  internal: 'サーバーでエラーが起きました。もう一度お試しください。',
+};
+
+export class ApiError extends Error {
+  constructor(status, payload) {
+    const { code, message } = payload?.error ?? {};
+    super(
+      MESSAGES[code] ??
+        (code === 'invalid_state' ? `今の状態ではできません（${message}）。` : null) ??
+        (code ? `受け付けられませんでした（${message}）。` : null) ??
+        (status === 429
+          ? 'アクセスが集中しています。少し待ってからやり直してください。'
+          : `通信に失敗しました（${status}）。`),
+    );
+    this.status = status;
+    this.code = code;
+    this.latest = payload?.request ?? null;
+  }
+}
+
+export class Api {
+  /** `unsafe` でない呼び出しは、同じ内容を送り直しても結果が変わらない（ID をこちらで作るため）。 */
+  constructor(auth, { fetch, wait = (ms) => new Promise((done) => setTimeout(done, ms)) }) {
+    this.auth = auth;
+    this.fetch = fetch;
+    this.wait = wait;
+  }
+
+  async call(method, path, body, { unsafe = false } = {}) {
+    let token = await this.auth.accessToken();
+    let renewed = false;
+    for (let attempt = 0; ; ) {
+      const canRetry = attempt < RETRY_WAITS_MS.length;
+      let response;
+      try {
+        response = await this.fetch(`/api/ui${path}`, {
+          method,
+          headers: {
+            authorization: `Bearer ${token}`,
+            ...(body && { 'content-type': 'application/json' }),
+          },
+          body: body && JSON.stringify(body),
+        });
+      } catch {
+        if (unsafe || !canRetry) {
+          throw new Error('通信できませんでした。届いたか分からないので、確かめてからやり直してください。');
+        }
+      }
+      if (response?.ok) return response.json();
+      if (response?.status === 401 && !renewed) {
+        renewed = true;
+        token = await this.auth.accessToken(token);
+        continue;
+      }
+      // 429 は処理される前に断られているので、いつでも送り直せる
+      const transient = !response || response.status === 429 || (response.status >= 500 && !unsafe);
+      if (!transient || !canRetry) {
+        throw new ApiError(response.status, await response.json().catch(() => null));
+      }
+      await this.wait(RETRY_WAITS_MS[attempt]);
+      attempt += 1;
+    }
+  }
+
+  list(query) {
+    return this.call('GET', `/requests?${new URLSearchParams(query)}`);
+  }
+  detail(id) {
+    return this.call('GET', `/requests/${id}`);
+  }
+  create(request) {
+    return this.call('POST', '/requests', request);
+  }
+  edit(id, changes) {
+    return this.call('PATCH', `/requests/${id}`, changes, { unsafe: true });
+  }
+  remove(id) {
+    return this.call('DELETE', `/requests/${id}`);
+  }
+  /** action は messages（返信）か、状態を変える操作の名前。 */
+  write(id, action, message) {
+    return this.call('POST', `/requests/${id}/${action}`, message);
+  }
+  markRead(id, messageIds) {
+    return this.call('POST', `/requests/${id}/read`, { message_ids: messageIds });
+  }
+  devices() {
+    return this.call('GET', '/devices');
+  }
+  registerDevice(name) {
+    return this.call('POST', '/devices', { name }, { unsafe: true });
+  }
+  reissueToken(name) {
+    return this.call('POST', `/devices/${name}/token`, undefined, { unsafe: true });
+  }
+  revokeDevice(name) {
+    return this.call('POST', `/devices/${name}/revoke`);
+  }
+}
+
+/**
+ * 送る内容ごとの ID。失敗して同じ内容を送り直すときは同じ ID、内容を直したら別の ID になる
+ * （同じ ID の再送は成功として扱われ、直した内容が捨てられるため）。
+ */
+export function idPerContent(newId = () => crypto.randomUUID()) {
+  let last = null;
+  return {
+    of(content) {
+      const key = JSON.stringify(content);
+      if (last?.key !== key) last = { key, id: newId() };
+      return last.id;
+    },
+    /** 送れたので、次は同じ内容でも別のものとして送る。 */
+    sent() {
+      last = null;
+    },
+  };
+}

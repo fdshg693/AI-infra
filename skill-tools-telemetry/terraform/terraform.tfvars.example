@@ -1,0 +1,13 @@
+# cp terraform.tfvars.example terraform.tfvars して値を書く（terraform.tfvars は gitignore）
+
+# 生成例: uv run --no-project python -c "import secrets; print(secrets.token_urlsafe(24))"
+# 別の端末では、skill-tools に組み込んだ値と同じものを書く（違う値で apply すると配布済みクライアントが 403 になる）
+ingest_key   = "replace-with-generated-key"
+budget_email = "you@example.com"
+
+# 既定値を変えるときだけ書く
+# budget_limit_usd     = 1
+# reserved_concurrency = 2
+# daily_write_units    = 5000
+# event_ttl_days       = 400
+# log_retention_days   = 7

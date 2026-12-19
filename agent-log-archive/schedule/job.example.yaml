@@ -1,4 +1,5 @@
-# 手元の workflow/automation/config/timer.yaml（gitignore）へコピーして足す。
+# 手元の workflow/automation/config/timer.yaml（gitignore）へ入れる。既にあるなら、置き換えずに
+# jobs: の下へ 1 ジョブを書き足す（sync は、渡した YAML に無いジョブを登録解除する）。
 # timer.example.yaml は変えない。ジョブは増やさない。
 # upload.ps1 / upload.sh はアップロードのあと、同じロックのあいだに取り込みまで行う。
 # 反映は `uv run automation timer sync workflow/automation/config/timer.yaml`。

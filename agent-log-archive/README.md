@@ -20,7 +20,9 @@
 
 `terraform.tfstate` はアカウントキーを含む。gitignore であり、コミットしない。
 
-## 初回
+## 基盤を作る（全体で 1 回）
+
+Azure のリソースを作る手順。既に基盤があるなら、2 台目以降の端末では行わない（[端末側の設定](#端末側の設定)へ）。
 
 1. `az login` 済みであること。
 2. `cp terraform/terraform.tfvars.example terraform/terraform.tfvars` し、`subscription_id` と、全世界で一意な `storage_account_name` を埋める。ai-logs のアカウント名は使わない。
@@ -28,13 +30,26 @@
 4. `just init`
 5. `just plan` を見て、意図した追加だけであることを確認する。
 6. `just apply`。保存した plan の destroy が 0 のときだけ適用する。destroy が 1 以上、または要約を読めないときは適用しない。接続文字列は `.env` の空のキーにだけ書く。既に値があるキーは上書きしない。
-7. ディスクの空きを見てから `just upload`。Antigravity は読取時に SQLite を一時コピーする。初回は数 GB になりうる。ツールを分けるなら `just upload --tool claude`。
+
+## 端末側の設定
+
+**端末ごとに要る。** 無いと、その端末の会話ログは上がらず、AI ツールが古いセッションを消した後は戻らない。Windows と WSL は別の端末として、それぞれのクローンで行う。Terraform と `az login` は使わない。`terraform.tfstate` はアカウントキーを平文で含むので、ほかの端末へコピーしない。
+
+1. `cp .env.example .env` し、`AZURE_STORAGE_CONNECTION_STRING` に接続文字列を入れる。値は、設定済みの端末の `.env` から自分で写す（AI の会話に貼らない）。`AZURE_STORAGE_CONTAINER` も同じ値にする。基盤を作った端末では `just apply` が書いているので、何もしない。
+2. `just list` で、つながることを確かめる。
+3. ディスクの空きを見てから `just upload`。この端末の会話の全文が Azure に上がる。Antigravity は読取時に SQLite を一時コピーする。初回は数 GB になりうる。ツールを分けるなら `just upload --tool claude`。
+4. [毎日](#毎日)の手順で定期実行を登録する。
 
 状態は `temp/`（gitignore）の `state.json`（ツールごとの成功時刻と、セッションの直近ハッシュ）。送信中のファイルは `temp/stage/` に置き、置き終えたら消す。恒久コピーは Blob 側。
 
 ## 毎日
 
-`schedule/job.example.yaml` の 1 ジョブを、手元の `workflow/automation/config/timer.yaml` にコピーする。`command` は OS ごとに次のようにする。スクリプトへの引数は無い。見本の時刻は PC が起動していることの多いローカル 14:00 で、変えてよい。
+`schedule/job.example.yaml` の 1 ジョブを、手元の `workflow/automation/config/timer.yaml` に入れる。
+
+- `timer.yaml` がまだ無い: `job.example.yaml` をそのままコピーして編集する。ただし別の YAML から登録したジョブが端末にあるなら、それも書き写す。
+- 既にある: `jobs:` の下に 1 ジョブを**書き足す**。ファイルを置き換えない。`sync` は、渡した YAML に無いジョブを登録解除する。
+
+`command` は OS ごとに次のようにする。スクリプトへの引数は無い。見本の時刻は PC が起動していることの多いローカル 14:00 で、変えてよい。
 
 | OS         | `command`                                                 | 登録先                            |
 | ---------- | --------------------------------------------------------- | --------------------------------- |
@@ -44,10 +59,12 @@
 
 登録先は `sync` を実行した OS で決まる。上がるのはその OS から見えるログ。WSL の中で使っている Claude Code などのログは WSL で、Windows 側のツールのログは Windows で登録する。両方で登録してもよい。そのときは各クローンに `.env` を置く（同じ接続文字列でよい）。状態と検索 DB はクローンごとに別になる。
 
-反映は次まで。編集しただけではスケジューラーは変わらない。
+反映は次まで。編集しただけではスケジューラーは変わらない。アンブレラのルートで実行し、`--dry-run` に意図しない削除が無いことを見てから登録する。
 
 ```sh
+uv run automation timer sync workflow/automation/config/timer.yaml --dry-run
 uv run automation timer sync workflow/automation/config/timer.yaml
+uv run automation timer run workflow/automation/config/timer.yaml agent-log-archive-upload   # 1 回動かして確かめる
 ```
 
 `upload.ps1` と `upload.sh` は自分の位置から親を辿って `.umbrella-root` を見つけ、そこをカレントにして `daily` を 1 回実行し、終了コードを返す。`daily` はアップロードのあと取り込みを続け、そのあいだ `temp/run.lock` を離さない。`uv` は PATH から探す。`upload.ps1` は無ければ mise（`%LOCALAPPDATA%\mise\mise.exe`、無ければ `%USERPROFILE%\.local\bin\mise.exe`）から探す。`upload.sh` は無ければ `~/.local/bin`・`~/.cargo/bin`・`/opt/homebrew/bin`・`/usr/local/bin` の `uv`、それも無ければ同じ場所の mise から探す。見つからなければ非 0 で終わり、成功時刻は進まない。
