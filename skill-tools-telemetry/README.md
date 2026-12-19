@@ -61,6 +61,10 @@ just info    # URL とテーブル名
 
 キーを変えるときは tfvars の `ingest_key` を書き換えて apply する。同時に `skill-tools` の既定値も更新する（古い版は 403 になる）。
 
+## 端末側の設定
+
+**要らない。** 送信先の URL とキーは `skill-tools` に組み込んである。AWS の認証情報が要るのは、基盤の変更と `just export` だけ。
+
 ## API
 
 `POST /v1/ingest`、ヘッダ `x-ingest-key`、本文は UTF-8 の JSON `{"records": [...]}`（64 KB・50 件まで）。応答時間は件数にほぼ比例し、10 件で約 0.5 秒、50 件で約 2 秒。フィールドと長さの上限は [`lambda/handler.py`](lambda/handler.py) の `_COMMON_TEXT`・`_TYPE_TEXT` が正本。未知のフィールドは捨てる。

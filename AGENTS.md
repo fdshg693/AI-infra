@@ -7,6 +7,8 @@
 - 各基盤の運用詳細はそのディレクトリの README を見る（ai-logs は [`ai-logs/README.md`](ai-logs/README.md)、azure-speech は [`azure-speech/README.md`](azure-speech/README.md)、agent-log-archive は [`agent-log-archive/README.md`](agent-log-archive/README.md)、skill-tools-telemetry は [`skill-tools-telemetry/README.md`](skill-tools-telemetry/README.md)、agent-mailbox は [`agent-mailbox/README.md`](agent-mailbox/README.md)）。
 - `.env`・`terraform.tfvars`・`terraform.tfstate` などのローカル設定と状態は基盤ごとのディレクトリに置く（gitignore 済み）。コミットしない。
 
+- 各基盤の README に「端末側の設定」節を置き、端末ごとに要る設定と手順を書く（要らないなら、そう書く）。基盤を作る手順（全体で 1 回）と分け、ほかの端末に Terraform の状態を持ち込ませない。変えたら、アンブレラの `registry/device-setup.yaml` も直す。
+
 ## AWS の共通規約
 
 aws-study と同じ AWS アカウントを使う。AWS のリソースを作る・変えるときは、aws-study の `external/README.md` の規約に従う（アンブレラの `temp/aws-conventions/` にシンボリックリンクを張って読む。gitignore 済みなので、無い端末では張り直す）。

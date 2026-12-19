@@ -36,6 +36,13 @@ just set-cli-key     # キー・リージョン・エンドポイントを ~/.co
 
 **キーを画面に出すコマンド（`az cognitiveservices account keys list` など）は直接実行しない。** エージェントが実行すると会話ログにキーが残る。
 
+## 端末側の設定
+
+**`azspeech` を使う端末だけに要る。** 無ければ `azspeech` がエラーで知らせる。`~/.config/azspeech/config.toml` に `key`・`region` を入れる。
+
+- 基盤を作った端末: 上の `just set-cli-key`。
+- ほかの端末: `set-cli-key` は Terraform の状態を読むので使えない。設定済みの端末の `config.toml` から自分で写し、権限を 600 にする。状態ファイルにはキーが平文で入るので、コピーしない。
+
 ## 価格レベルとリージョン
 
 - **価格レベルの既定は `S0`**。`F0`（無料）は fast / batch transcription が使えず、HD 音声が使えるかも公式に明記が無い。TTS を試すだけなら `sku_name = "F0"` にでき、Neural の声が月 50 万文字まで無料で、超えると課金されずに 429 で止まる（F0 が 1 サブスクリプションにつき 1 つまでかは、公式の一次情報で確認できていない）。
