@@ -17,6 +17,7 @@ archive_reqs := docker_dir + "/archive-exporter/requirements.txt"
 archive_tf_dir := tf_dir + "/archive"
 # Standard-library scripts. Not the bare `python`: macOS does not have it, and --no-project keeps uv from syncing the umbrella workspace.
 python := "uv run --quiet --no-project --python '>=3.11' python"
+logs := "uv run --quiet --no-project --python '>=3.11' --with boto3 python " + scripts_dir + "/logs.py"
 
 # List available recipes
 default:
@@ -173,6 +174,28 @@ ingest-apply:
 # E2E-verify the AWS receiver with a synthetic log (service.name=ai-logs-verify, stays in S3): 200 / 401 / 404 and one object
 verify-ingest:
     @{{python}} {{scripts_dir}}/manage.py verify
+
+# --- Logs in S3 (AWS credentials; the bucket name comes from the Terraform output, or LOGS_BUCKET in .env) ---
+# Downloads are cached in temp/logs/. Dates are UTC unless --jst is given. Each recipe takes --help.
+
+# Show the newest logs in S3 (becomes `logs` when the VM is gone). e.g. `just logs-s3 15m 200 claude-code`
+logs-s3 since="1h" limit="200" service="":
+    @{{logs}} logs --since "{{since}}" --limit "{{limit}}" --service "{{service}}"
+
+# Search S3, VM-era logs included. e.g. `just search --jst --date 2026-12-19 --grep 'api_request|tool_result'`, `just search --all --json | jq .labels.event_name`
+[positional-arguments]
+search *args:
+    @{{logs}} search "$@"
+
+# Write S3 logs to temp/logs/jsonl/<UTC date>.jsonl. e.g. `just pull 2026-12-19`, `just pull --from 2026-12-01`, `just pull --all`
+[positional-arguments]
+pull *args:
+    @{{logs}} pull "$@"
+
+# List what S3 holds per UTC date. e.g. `just list --from 2026-12-01`
+[positional-arguments]
+list *args:
+    @{{logs}} list "$@"
 
 # --- Local dev machine client settings (Claude Code / Codex CLI OTLP export) ---
 # Prereq: .env must exist in this directory with SERVER_IP / OTLP_AUTH_TOKEN filled in

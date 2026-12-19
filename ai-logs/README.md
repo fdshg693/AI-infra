@@ -97,6 +97,7 @@ infra/ai-logs/
 │   └── stopper.py             # 停止用 Lambda（予算を超えたら受信 Lambda を止める）
 ├── scripts/
 │   ├── manage.py              # AWS の受け口の plan・apply・トークン発行・動作確認（justfile の ingest-*）
+│   ├── logs.py                # S3 のログの検索・閲覧（justfile の logs-s3・search・pull・list）
 │   ├── client_env.py          # Claude Code・Codex CLI の送信設定を端末に入れるスクリプト（justfileから呼ばれる）
 │   └── archive_azure.sh       # archive-env の実体（Terraform の output の接続文字列を VM とローカルの .env へ書く。VM にはコピーしない）
 ├── justfile                   # Terraform・VMセットアップ・デプロイ・動作確認のレシピ集
@@ -160,6 +161,32 @@ just verify-ingest   # 合成データを送り、200・401・404 と S3 のオ�
 - 別の端末で変えるときは、先に `terraform.tfvars` を写す。`token_sha256s` が欠けたまま apply すると、そのトークンの端末がすべて 401 になる。
 - `ingest-token` は今のトークンを残して足すので、新旧の両方が通る。全端末を替えたら、`terraform.tfvars` から古い行を消して apply する。
 - 受信 Lambda・Function URL・バケットには `prevent_destroy` を付けてある。作り直すと URL が変わり、全端末の設定がやり直しになる。
+
+### ログを読む
+
+AWS の認証情報が要る。バケット名は Terraform の output から取り、初期化していない端末では `.env` の `LOGS_BUCKET` を使う。
+
+```sh
+just logs-s3 15m 200 claude-code                                    # 直近のログ（端末の時刻で表示）
+just search --jst --date 2026-12-19 --grep 'api_request|tool_result'
+just search --from 2026-12-01 --json --label event_name=api_request | jq -r .labels.model
+just pull --from 2026-12-01                                         # temp/logs/jsonl/<UTC 日付>.jsonl に書く
+just list                                                           # 日付ごとのサイズとリクエスト数
+```
+
+- 範囲と絞り込みの引数は [`archive-search`](#アーカイブの検索ダウンロード) と同じ。違いは、本文が空のイベント（Codex のほとんど）ではイベント名を表示し、`--grep` もイベント名を見ること。
+- `otlp/` の日付は受信日なので、前後 1 日分も読んでイベントの時刻で絞る。受信日と 2 日以上ずれたイベントは表示されず、警告が出る。
+- 読めない部分は飛ばし、件数を最後に警告する。
+- ダウンロードしたものは `temp/logs/` に残り、2 回目からは新しい分だけを取る。
+
+集計は、`just pull` した JSONL を [DuckDB](https://duckdb.org/) で読む。例はモデル別の費用:
+
+```sql
+SELECT labels->>'model' AS model, count(*) AS requests, round(sum((labels->>'cost_usd')::DOUBLE), 2) AS usd
+FROM read_json('temp/logs/jsonl/*.jsonl', columns={ts: 'TIMESTAMPTZ', labels: 'JSON', line: 'VARCHAR'})
+WHERE labels->>'event_name' = 'api_request'
+GROUP BY ALL ORDER BY usd DESC;
+```
 
 ### 費用と悪用への備え
 
@@ -244,7 +271,7 @@ headers = { "Authorization" = "Bearer <OTLP_AUTH_TOKENの値>" }
 | `just env-install [target] [distro]`               | 上記を `~/.claude/settings.json` の `env` にマージ（永続追加）。既定は Windows なら Windows と WSL、ほかは実行した OS。`managed` で Claude Code の管理者設定に入れる                                                                                                 |
 | `just env-purge [target] [distro]`                 | 上記のキーを削除（target は `env-install` と同じ。旧方式の Windows ユーザー環境変数も消す）                                                                                                                                                                          |
 | `just codex-install` / `just codex-purge`          | 実行した OS の `~/.codex/config.toml` に `[otel]` を足す / 消す                                                                                                                                                                                                      |
-| `just test`                                        | `client_env.py` のユニットテスト（一時的なホームを使い、送信しない）                                                                                                                                                                                                 |
+| `just test`                                        | ユニットテスト（一時的なホームと偽の AWS を使い、送信しない）                                                                                                                                                                                                        |
 
 ### 初期構築・再デプロイの流れ
 
