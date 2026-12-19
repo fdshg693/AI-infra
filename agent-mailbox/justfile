@@ -35,6 +35,14 @@ info:
 user-create:
     {{manage_aws}} user-create
 
+# Upload the web UI
+web-deploy:
+    {{manage_aws}} web-deploy
+
+# Run the web UI on this machine with a fake login and an in-memory table (no AWS)
+dev *args:
+    mise exec -- uv run --no-project --python 3.14 --with "moto[dynamodb]" python scripts/dev_server.py {{args}}
+
 # List the devices
 devices:
     @{{manage_aws}} devices
@@ -52,5 +60,9 @@ device-revoke name:
     @{{manage_aws}} device-revoke {{name}}
 
 # Unit tests (no AWS)
-test:
+test: test-web
     mise exec -- uv run --no-project --python 3.14 --with pytest --with "moto[dynamodb]" python -m pytest tests
+
+# Unit tests of the web UI only
+test-web:
+    mise exec -- node --test "web/tests/*.test.js"

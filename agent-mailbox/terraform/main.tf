@@ -1,6 +1,7 @@
 # データと処理: DynamoDB と Lambda。常時稼働のリソースは無い。費用の前提は README。
 
 data "aws_caller_identity" "current" {}
+data "aws_region" "current" {}
 
 locals {
   name = "agent-mailbox"

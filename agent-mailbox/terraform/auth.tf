@@ -52,6 +52,10 @@ resource "aws_cognito_user_pool_domain" "login" {
   managed_login_version = 2
 }
 
+locals {
+  login_url = "https://${aws_cognito_user_pool_domain.login.domain}.auth.${data.aws_region.current.region}.amazoncognito.com"
+}
+
 resource "aws_cognito_user_pool_client" "web" {
   name            = "web"
   user_pool_id    = aws_cognito_user_pool.users.id

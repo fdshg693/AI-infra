@@ -17,7 +17,7 @@ import boto3
 import devices
 import pytest
 import store
-from helpers import Api, Clock
+from helpers import Api, Clock, create_table
 from moto import mock_aws
 
 
@@ -34,36 +34,6 @@ def clock(monkeypatch):
 def api(monkeypatch, clock):
     with mock_aws():
         client = boto3.client("dynamodb")
-        keys = ("pk", "sk", "index_pk", "index_sk")
-        client.create_table(
-            TableName="test-table",
-            BillingMode="PAY_PER_REQUEST",
-            AttributeDefinitions=[{"AttributeName": key, "AttributeType": "S"} for key in keys],
-            KeySchema=[
-                {"AttributeName": "pk", "KeyType": "HASH"},
-                {"AttributeName": "sk", "KeyType": "RANGE"},
-            ],
-            GlobalSecondaryIndexes=[
-                {
-                    "IndexName": store.INDEX_NAME,
-                    "KeySchema": [
-                        {"AttributeName": "index_pk", "KeyType": "HASH"},
-                        {"AttributeName": "index_sk", "KeyType": "RANGE"},
-                    ],
-                    "Projection": {
-                        "ProjectionType": "INCLUDE",
-                        "NonKeyAttributes": terraform_projection(),
-                    },
-                }
-            ],
-        )
+        create_table(client)
         monkeypatch.setattr(store, "client", client)
         yield Api()
-
-
-def terraform_projection():
-    """The projected attributes as deployed, so that a missing one fails a test."""
-
-    source = (ROOT / "terraform" / "main.tf").read_text(encoding="utf-8")
-    block = source.split("non_key_attributes = [", 1)[1].split("]", 1)[0]
-    return [line.split('"')[1] for line in block.splitlines() if '"' in line]

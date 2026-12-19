@@ -55,6 +55,34 @@ data "aws_cloudfront_response_headers_policy" "security" {
   name = "Managed-SecurityHeadersPolicy"
 }
 
+# Web UI の応答ヘッダ。外部のスクリプトと、HTML としての文字列の差し込みをブラウザに拒否させる
+resource "aws_cloudfront_response_headers_policy" "web" {
+  name    = "${local.name}-web"
+  comment = "agent-mailbox web UI"
+
+  security_headers_config {
+    content_security_policy {
+      content_security_policy = trimspace(templatefile("${path.module}/csp.tftpl", { login_url = local.login_url }))
+      override                = true
+    }
+    content_type_options {
+      override = true
+    }
+    frame_options {
+      frame_option = "DENY"
+      override     = true
+    }
+    referrer_policy {
+      referrer_policy = "no-referrer"
+      override        = true
+    }
+    strict_transport_security {
+      access_control_max_age_sec = 31536000
+      override                   = true
+    }
+  }
+}
+
 # custom_error_response は全パスに効き、API のエラーも書き換えるので使わない
 resource "aws_cloudfront_distribution" "site" {
   enabled             = true
@@ -88,7 +116,7 @@ resource "aws_cloudfront_distribution" "site" {
     cached_methods             = ["GET", "HEAD"]
     compress                   = true
     cache_policy_id            = data.aws_cloudfront_cache_policy.optimized.id
-    response_headers_policy_id = data.aws_cloudfront_response_headers_policy.security.id
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.web.id
   }
 
   ordered_cache_behavior {

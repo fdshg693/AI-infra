@@ -17,3 +17,13 @@ output "site_bucket" {
   description = "Web UI の静的ファイルを置くバケット"
   value       = aws_s3_bucket.site.id
 }
+
+output "login_url" {
+  description = "Web UI のログイン（Cognito のマネージドログイン）。just web-deploy が config.json に書く"
+  value       = local.login_url
+}
+
+output "client_id" {
+  description = "Web UI のアプリクライアント ID（秘密ではない）。just web-deploy が config.json に書く"
+  value       = aws_cognito_user_pool_client.web.id
+}

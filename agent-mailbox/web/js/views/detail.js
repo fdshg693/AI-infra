@@ -1,0 +1,227 @@
+import { idPerContent } from '../api.js';
+import { bodyText, errorText, facts, field, h, time, whileDisabled } from '../dom.js';
+import { actionsFor, KIND_LABELS, partyText, STATUS_LABELS, targetText } from '../logic.js';
+import { requestFields } from './form.js';
+
+export function detailView({ api, root, alive, go, report, route }) {
+  const { id } = route;
+  const head = h('section', { class: 'card' }, h('p', { class: 'muted' }, '読み込み中…'));
+  const thread = h('ol', { class: 'thread' });
+  const buttons = h('div', { class: 'buttons' });
+  const message = h('div');
+  const text = h('textarea', { name: 'message', rows: 5 });
+  const ids = idPerContent();
+  const read = new Set(); // この画面で既読にしたメッセージ
+  let request = null;
+  let editing = false;
+  let latest = 0;
+
+  const composer = h(
+    'form',
+    { class: 'card', hidden: true, onsubmit: (event) => event.preventDefault() },
+    field('メッセージ', text, '完了と却下には、結果や理由が必要です。'),
+    message,
+    buttons,
+  );
+  root.replaceChildren(h('p', {}, h('a', { href: '#/' }, '← 一覧')), head, thread, composer);
+
+  const fail = (place, error) => {
+    if (alive() && !report(error)) place.replaceChildren(errorText(error));
+  };
+
+  async function load() {
+    const turn = ++latest;
+    try {
+      const detail = await api.detail(id);
+      if (!alive() || turn !== latest) return;
+      request = detail.request;
+      // 入力中の欄は作り直さない。編集中の食い違いは保存のときに分かる
+      if (!editing) renderHead();
+      renderThread(detail.messages);
+      renderButtons();
+      composer.hidden = false;
+      await markRead(detail.messages);
+    } catch (error) {
+      if (turn !== latest) return;
+      if (!request) fail(head, error);
+      else fail(message, error);
+    }
+  }
+
+  async function markRead(messages) {
+    const fresh = messages
+      .filter((item) => item.author.kind !== 'web' && !read.has(item.id))
+      .map((item) => item.id);
+    if (!fresh.length) return;
+    await api.markRead(id, fresh);
+    for (const messageId of fresh) read.add(messageId);
+  }
+
+  function renderHead() {
+    head.replaceChildren(
+      h(
+        'div',
+        { class: 'heading' },
+        h('h1', {}, request.title),
+        h('span', { class: `badge ${request.status}` }, STATUS_LABELS[request.status]),
+      ),
+      facts(
+        [
+          ['宛先', targetText(request.target)],
+          ['送信', [partyText(request.sender), ' · ', time(request.created_at)]],
+          request.claimer && [
+            '着手',
+            [partyText(request.claimer), ' · ', time(request.claimer.claimed_at)],
+          ],
+          request.expires_at && [
+            '自動削除',
+            time(new Date(request.expires_at * 1000).toISOString()),
+          ],
+        ].filter(Boolean),
+      ),
+      bodyText(request.body),
+      h(
+        'div',
+        { class: 'buttons' },
+        request.status === 'open' &&
+          h('button', { type: 'button', onclick: () => edit(request) }, '編集'),
+        h('button', { type: 'button', class: 'danger', onclick: remove }, '削除'),
+      ),
+    );
+  }
+
+  function renderThread(messages) {
+    thread.replaceChildren(
+      ...messages.map((item) =>
+        h(
+          'li',
+          { class: item.author.kind === 'web' ? 'card mine' : 'card' },
+          h(
+            'p',
+            { class: 'meta' },
+            h('span', { class: 'badge' }, KIND_LABELS[item.kind] ?? item.kind),
+            h('span', {}, partyText(item.author)),
+            time(item.created_at),
+          ),
+          item.body && bodyText(item.body),
+        ),
+      ),
+    );
+  }
+
+  function renderButtons() {
+    const reply = { name: 'messages', label: '返信する', needsBody: true };
+    buttons.replaceChildren(
+      ...[reply, ...actionsFor(request.status)].map((action) =>
+        h(
+          'button',
+          {
+            type: 'button',
+            class: action === reply && 'primary',
+            onclick: () => write(action),
+          },
+          action.label,
+        ),
+      ),
+    );
+  }
+
+  function write(action) {
+    const body = text.value.trim();
+    message.replaceChildren();
+    if (action.needsBody && !body) {
+      message.replaceChildren(errorText(new Error('メッセージを入力してください。')));
+      text.focus();
+      return;
+    }
+    if (action.confirm && !confirm(action.confirm)) return;
+    whileDisabled(composer, async () => {
+      await api.write(id, action.name, {
+        message_id: ids.of([action.name, body]),
+        body,
+      });
+      ids.sent();
+      if (text.value.trim() === body) text.value = '';
+      if (alive()) await load();
+    }).catch((error) => {
+      fail(message, error);
+      // 状態が変わっていたら、今できる操作を出し直す。エラーの表示は残る
+      if (error.status === 409 && alive()) load();
+    });
+  }
+
+  function remove() {
+    if (!confirm('この依頼とやり取りを削除しますか？ 元に戻せません。')) return;
+    whileDisabled(head, async () => {
+      await api.remove(id);
+      if (alive()) go('#/');
+    }).catch((error) => fail(message, error));
+  }
+
+  function edit(base) {
+    editing = true;
+    let version = base.version;
+    const fields = requestFields(
+      base,
+      api.devices().then((result) => result.devices),
+    );
+    const notice = h('div');
+    const save = h('button', { class: 'primary' }, '保存');
+    const close = () => {
+      editing = false;
+      renderHead();
+    };
+    const form = h(
+      'form',
+      {
+        onsubmit: (event) => {
+          event.preventDefault();
+          notice.replaceChildren();
+          whileDisabled(form, () => api.edit(id, { version, ...fields.read() })).then(
+            () => {
+              if (!alive()) return;
+              editing = false;
+              load();
+            },
+            (error) => {
+              fail(notice, error);
+              if (!error.latest || !alive()) return;
+              // 入力は残し、最新の内容を並べて見せる。次の保存は、それを見たうえでの上書きになる
+              version = error.latest.version;
+              save.disabled = error.latest.status !== 'open';
+              save.textContent = '入力した内容で上書きする';
+              notice.append(latestContent(error.latest));
+              load();
+            },
+          );
+        },
+      },
+      h('h1', {}, '依頼を編集'),
+      fields.elements,
+      notice,
+      h(
+        'div',
+        { class: 'buttons' },
+        save,
+        h('button', { type: 'button', onclick: close }, 'やめる'),
+      ),
+    );
+    head.replaceChildren(form);
+    fields.focus();
+  }
+
+  load();
+  return { refresh: load };
+}
+
+const latestContent = (request) =>
+  h(
+    'section',
+    { class: 'latest' },
+    h('h2', {}, `最新の内容（${STATUS_LABELS[request.status]}）`),
+    facts([
+      ['件名', request.title],
+      ['宛先', targetText(request.target)],
+    ]),
+    bodyText(request.body),
+  );
