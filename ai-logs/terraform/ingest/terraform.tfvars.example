@@ -1,0 +1,10 @@
+# cp terraform.tfvars.example terraform.tfvars して値を書く（terraform.tfvars は gitignore）
+
+# `just ingest-token` が書き足す。使わなくなったトークンの行は手で消して apply する
+token_sha256s = []
+budget_email  = "you@example.com"
+
+# 既定値を変えるときだけ書く
+# budget_limit_usd     = 1
+# reserved_concurrency = 5
+# log_retention_days   = 7

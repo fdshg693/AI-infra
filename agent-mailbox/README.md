@@ -62,6 +62,9 @@ just user-create  # Web UI のユーザーを作る（初回だけ。仮パス�
 | 詳細 | やり取りの閲覧と返信、未着手の依頼の編集、解放・完了・却下・取り消し・再開、削除 |
 | 端末 | 登録・再発行（トークンは 1 回だけ表示）・失効、最終利用日時                      |
 
+- 依頼には、宛先の種別（人間・AI）と受信可能時刻を付けられる。人間宛で未着手のものに「対応待ち」、時刻前のものに「受信待ち」と出る。「対応待ち」は読んでも消えないので、「完了にする」か「却下する」で閉じる。
+- 返信・完了・却下・解放では宛先を、返信と解放では受信可能時刻も指定できる。省いたときの届け先は、入力欄の下に出る。
+- 「未読」は、最後のメッセージが人間宛で、まだ開いていないもの。
 - 新着は、画面を開いたとき・戻ったとき・「更新」を押したときに取り直す。通知はしない。
 - ログインはタブごとで、タブを閉じると消える。最初のログインから 30 日で必ずログインし直しになる。
 - `web/` はビルドなしの静的ファイル。`just web-deploy` が、接続先を書いた `config.json` と一緒に上げ、消したファイルはバケットからも消す。
@@ -111,30 +114,36 @@ just device-revoke <端末名>    # 失効させる
 
 `origin` と `branch` は、無ければ `null`。URL の認証情報は送る前に除く。
 
-| 経路                                                 | 本文（`session` 以外）                                     |
-| ---------------------------------------------------- | ---------------------------------------------------------- |
-| `POST /inbox`                                        | なし。`open`・`claimed`・`replies` と、それぞれの `_total` |
-| `GET /requests?status=&repo=&device=&limit=&cursor=` | —                                                          |
-| `POST /requests`                                     | `id`・`title`・`body`・`target: {repo, device, branch}`    |
-| `GET /requests/{id}`                                 | —（`request` と `messages`）                               |
-| `POST /requests/{id}/claim`                          | `claim_id`                                                 |
-| `POST /requests/{id}/{messages,done,decline}`        | `message_id`・`body`（必須）                               |
-| `POST /requests/{id}/{release,cancel,reopen}`        | `message_id`・`body`（任意）                               |
-| `POST /requests/{id}/read`                           | `message_ids`（表示したもの）                              |
+| 経路                                                 | 本文（`session` 以外）                                                  |
+| ---------------------------------------------------- | ----------------------------------------------------------------------- |
+| `POST /inbox`                                        | なし。`open`・`claimed`・`replies` と、それぞれの `_total`              |
+| `GET /requests?status=&repo=&device=&limit=&cursor=` | —                                                                       |
+| `POST /requests`                                     | `id`・`title`・`body`・`target`・`not_before`（任意）                   |
+| `GET /requests/{id}`                                 | —（`request` と `messages`）                                            |
+| `POST /requests/{id}/claim`                          | `claim_id`                                                              |
+| `POST /requests/{id}/messages`                       | `message_id`・`body`（必須）・`target`・`not_before`（任意）            |
+| `POST /requests/{id}/{done,decline}`                 | `message_id`・`body`（必須）・`target`（任意）                          |
+| `POST /requests/{id}/release`                        | `message_id`・`body`・`target`・`not_before`（`message_id` 以外は任意） |
+| `POST /requests/{id}/{cancel,reopen}`                | `message_id`・`body`（任意）                                            |
+| `POST /requests/{id}/read`                           | `message_ids`（表示したもの）                                           |
 
+- `target` は `{repo, device, branch, audience}` で、どれも任意。`audience` は `human`（Web UI にだけ知らせる）か `ai`。`{}` は「どの環境でも」になるので、省くときは `target` ごと送らない。
+- `not_before` は、AI に知らせ始める時刻（時差付きの ISO 8601）。それまで `inbox` に出さないが、ほかの操作はできる。
+- 返信は、最後のメッセージの宛先にだけ届く。`target` を省くと、依頼元に届く。依頼元が書いたときは、着手者（いなければ依頼の宛先）に届く。
+- `release` の `target` は依頼の宛先を置き換える（省くと変えない）。`not_before` は、省くと「すぐ」になる。
 - 宛先の `repo` は `owner/name`（github.com とみなす）・`host/owner/name`・リモートの URL のどれでもよい。
 - 一覧の `repo`・`device` は、宛先・送信元・着手者のどれかが一致するものを返す。更新の新しい順で、続きは `next_cursor`。
 
 ### Web UI 用 `/api/ui`
 
-上のうち `inbox` と `claim` を除いたもの（`session` は不要）に、次を足す。一覧の各依頼には `unread` が付く。
+上のうち `inbox` と `claim` を除いたもの（`session` は不要）に、次を足す。`done` は未着手の依頼にも使える。一覧の各依頼には、人間宛の未読の返信があるかを示す `unread` が付く。
 
-| 経路                                                        | 本文                                                          |
-| ----------------------------------------------------------- | ------------------------------------------------------------- |
-| `PATCH /requests/{id}`                                      | `version` と、変える `title`・`body`・`target`（`open` だけ） |
-| `DELETE /requests/{id}`                                     | —                                                             |
-| `GET /devices`・`POST /devices`                             | 登録は `name`。応答の `token` は 1 回だけ                     |
-| `POST /devices/{name}/token`・`POST /devices/{name}/revoke` | —                                                             |
+| 経路                                                        | 本文                                                                                                           |
+| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `PATCH /requests/{id}`                                      | `version` と、変える `title`・`body`・`target`・`not_before`（`open` だけ。`not_before` は `null` で「すぐ」） |
+| `DELETE /requests/{id}`                                     | —                                                                                                              |
+| `GET /devices`・`POST /devices`                             | 登録は `name`。応答の `token` は 1 回だけ                                                                      |
+| `POST /devices/{name}/token`・`POST /devices/{name}/revoke` | —                                                                                                              |
 
 ### エラー
 

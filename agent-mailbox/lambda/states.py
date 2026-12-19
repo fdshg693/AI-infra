@@ -2,6 +2,9 @@
 
 A *party* is a plain dict: ``{"kind": "web"}`` or ``{"kind": "device", "device", "repo",
 "branch", "agent"}``. The sender and the claimer of a request are parties.
+
+A *target* says who is addressed: any of ``repo``, ``device``, ``branch`` and ``audience``
+(``human`` or ``ai``). The audience changes who is told, never who may act.
 """
 
 from __future__ import annotations
@@ -25,6 +28,8 @@ ACTIONS = {
     "cancel": ((OPEN, CLAIMED), "cancelled", False),
     "reopen": ((DONE, DECLINED), "reopened", False),
 }
+TAKES_TARGET = (REPLY, "done", "decline", "release")
+TAKES_TIME = (REPLY, "release")
 
 
 @dataclass(frozen=True)
@@ -49,11 +54,16 @@ class Actor:
         return party.get("device") == self.device
 
 
+def for_human(target: dict) -> bool:
+    return target.get("audience") == "human"
+
+
 def matches(target: dict, device: str, session: Session) -> bool:
-    """Every condition that the target has must hold."""
+    """Is this session told? Every condition that the target has must hold."""
 
     return (
-        target.get("device") in (None, device)
+        not for_human(target)
+        and target.get("device") in (None, device)
         and (target.get("repo") is None or target["repo"] in session.repos)
         and target.get("branch") in (None, session.branch)
     )
@@ -74,6 +84,8 @@ def check(request: dict, action: str, actor: Actor) -> None:
 
     status, claimer = request["status"], request.get("claimer")
     starts_from, _, _ = ACTIONS[action]
+    if action == "done" and status == OPEN and actor.device is None:
+        return  # the UI cannot claim, and a request to a human has to end somehow
     if status not in starts_from:
         if action == "claim" and status == CLAIMED:
             raise already_claimed(claimer, actor)
@@ -108,7 +120,21 @@ def already_claimed(claimer: dict, actor: Actor) -> ApiError:
     return ApiError(409, "already_claimed", message, claimer=claimer, maybe_self=maybe_self)
 
 
-def after(request: dict, action: str, actor: Actor, message_id: str, now: str) -> dict:
+def is_held(request: dict, now: str) -> bool:
+    """Is it an open request whose time has not come? No AI is told about it yet."""
+
+    return request["status"] == OPEN and (request.get("not_before") or "") > now
+
+
+def after(
+    request: dict,
+    action: str,
+    actor: Actor,
+    message_id: str,
+    now: str,
+    target: dict | None = None,
+    not_before: str | None = None,
+) -> dict:
     """The request after the action (``expires_at`` is the caller's business)."""
 
     result = dict(request)
@@ -121,6 +147,9 @@ def after(request: dict, action: str, actor: Actor, message_id: str, now: str) -
     elif action == "release":
         result["status"] = OPEN
         result["claimer"] = result["claim_id"] = None
+        result["not_before"] = not_before
+        if target is not None:
+            result["target"] = target  # as a whole: mixed conditions would reach nobody
     elif action == "reopen":
         result["status"] = CLAIMED if request.get("claimer") else OPEN
     else:
@@ -130,22 +159,24 @@ def after(request: dict, action: str, actor: Actor, message_id: str, now: str) -
     return result
 
 
-def _role(request: dict, action: str, actor: Actor) -> str | None:
-    """Which side a device writes as; None when it is neither or cannot be told."""
+def _is_sender(request: dict, action: str, actor: Actor) -> bool:
+    """Does the caller write as the sender? False when that cannot be told."""
 
     sender, claimer = request["sender"], request.get("claimer")
-    if action in ("cancel", "reopen"):
-        return "sender"
-    if action != REPLY:
-        return "claimer" if claimer else None
-    is_sender = actor.wrote(sender)
-    is_claimer = claimer is not None and actor.wrote(claimer)
-    if is_sender != is_claimer:
-        return "sender" if is_sender else "claimer"
-    if not is_sender:
-        return None
-    # One device holds both sides: tell them apart by repository, then by branch.
+    if not actor.wrote(sender):
+        return False
+    if actor.device is None or action in ("cancel", "reopen"):
+        return True
     session = actor.session
+    if claimer is None:
+        # Another worktree or repository of the sender's device may be the one addressed.
+        here = (sender["repo"], sender["branch"]) == (session.origin, session.branch)
+        return here or not matches(request["target"], actor.device, session)
+    if action != REPLY:
+        return False  # only the claiming side gets this far
+    if not actor.wrote(claimer):
+        return True
+    # One device holds both sides: tell them apart by repository, then by branch.
     if sender["repo"] != claimer["repo"]:
         tests = (
             lambda party: party["repo"] == session.origin,
@@ -155,51 +186,69 @@ def _role(request: dict, action: str, actor: Actor) -> str | None:
         tests = (lambda party: party["branch"] == session.branch,)
     for test in tests:
         if test(sender) != test(claimer):
-            return "sender" if test(sender) else "claimer"
-    return None
+            return test(sender)
+    return False
 
 
-def recipients(request: dict, action: str, actor: Actor) -> list[dict]:
-    """Who gets an unread entry: ``{"inbox", "repo", "exclude_branch"}``.
+def _is_reminder(request: dict) -> bool:
+    """Did a device address the request to itself?"""
 
-    ``request`` is the state before the action, so that a released claimer is told.
-    ``exclude_branch`` (``""`` = detached HEAD) hides the entry from the worktree that
-    wrote it when both sides share a device and a repository.
+    sender, target = request["sender"], request["target"]
+    return (
+        sender["kind"] == "device"
+        and not for_human(target)
+        and target.get("device") == sender["device"]
+        and target.get("repo") == sender["repo"]
+        and target.get("branch") in (None, sender["branch"])
+    )
+
+
+def default_target(request: dict, action: str, actor: Actor) -> tuple[dict | None, str | None]:
+    """Who is addressed when the caller names nobody, and the ``exclude_branch`` for it.
+
+    ``request`` is the state before the action. The target is None when nobody is told.
+    ``exclude_branch`` (``""`` = detached HEAD) hides the message from the place that wrote
+    it, see ``is_told``. It is None when the addressee may be at that very place.
     """
 
-    if actor.device is not None and action in ("claim", "release"):
-        return []
     sender, claimer = request["sender"], request.get("claimer")
-    role = None if actor.device is None else _role(request, action, actor)
-    parties = []
-    if role != "sender" and not (actor.device is None and sender["kind"] == "web"):
-        parties.append(sender)
-    if role != "claimer" and claimer:
-        parties.append(claimer)
+    if action == "reopen":
+        to = claimer or request["target"]
+    elif _is_sender(request, action, actor):
+        to = claimer or (request["target"] if action == REPLY else None)
+    elif action == "cancel":
+        to = claimer or sender
+    elif action != REPLY and _is_reminder(request):
+        to = None  # nobody needs a report of their own reminder
+    else:
+        to = sender
+    if to is None:
+        return None, None
 
-    own = {"sender": sender, "claimer": claimer}.get(role)
-    own_repo = own["repo"] if own else actor.session.origin
-    entries: dict[tuple, dict] = {}
-    for party in parties:
-        if party["kind"] == "web":
-            entries["web", None] = {"inbox": "web", "repo": None, "exclude_branch": None}
-            continue
-        key = (party["device"], party["repo"])
-        same_place = key == (actor.device, own_repo)
-        exclude = (actor.session.branch or "") if same_place else None
-        if exclude == (party["branch"] or ""):
-            exclude = None  # the same branch on both sides: they cannot be told apart
-        if key in entries:
-            exclude = None if entries[key]["exclude_branch"] is None else exclude
-        entries[key] = {
-            "inbox": f"device#{party['device']}",
-            "repo": party["repo"],
-            "exclude_branch": exclude,
-        }
-    return list(entries.values())
-
-
-def unread_is_for(entry: dict, session: Session) -> bool:
-    return for_session(entry.get("repo"), session) and entry.get("exclude_branch") != (
-        session.branch or ""
+    session = actor.session
+    same_place = (
+        to.get("device") == actor.device
+        # A claimer in an umbrella repository is recorded under the submodule.
+        and (to.get("repo") == session.origin or to.get("repo") in session.repos)
+        and to.get("branch") == session.branch
     )
+    exclude = None if actor.device is None or same_place else session.branch or ""
+    if to.get("kind") == "web":
+        return {"audience": "human"}, exclude
+    if to.get("kind") == "device":
+        # Not the branch: the worktree may be gone by the time of the reply.
+        place = {"device": to["device"], "repo": to["repo"], "audience": "ai"}
+        return {name: value for name, value in place.items() if value is not None}, exclude
+    return to, exclude
+
+
+def is_told(notice: dict, device: str, session: Session) -> bool:
+    """Is the notice of a reply for this session?"""
+
+    author = notice["author"]
+    wrote_it = (
+        notice.get("exclude_branch") == (session.branch or "")
+        and author.get("device") == device
+        and author.get("repo") == session.origin
+    )
+    return matches(notice["target"], device, session) and not wrote_it

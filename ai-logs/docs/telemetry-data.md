@@ -10,13 +10,13 @@ Claude Code の OpenTelemetry（OTel）送信のうち、**本基盤の設定（
 
 [`scripts/client_env.py`](../scripts/client_env.py) の `derive_vars` が出す 5 変数だけを設定している。
 
-| 変数                           | 値                             | 意味                                                                              |
-| ------------------------------ | ------------------------------ | --------------------------------------------------------------------------------- |
-| `CLAUDE_CODE_ENABLE_TELEMETRY` | `1`                            | 送信を有効にする。これが無いと他の `OTEL_*` は無視される                          |
-| `OTEL_LOGS_EXPORTER`           | `otlp`                         | イベント（ログ）だけを送る                                                        |
-| `OTEL_EXPORTER_OTLP_PROTOCOL`  | `http/protobuf`                | OTLP/HTTP。gRPC は使えない（[client-setup.md](client-setup.md#なぜ-otlphttp-か)） |
-| `OTEL_EXPORTER_OTLP_ENDPOINT`  | `https://<VMのIP>:4318`        | VM の Caddy（TLS 終端）                                                           |
-| `OTEL_EXPORTER_OTLP_HEADERS`   | `Authorization=Bearer <token>` | Collector の認証                                                                  |
+| 変数                           | 値                             | 意味                                                     |
+| ------------------------------ | ------------------------------ | -------------------------------------------------------- |
+| `CLAUDE_CODE_ENABLE_TELEMETRY` | `1`                            | 送信を有効にする。これが無いと他の `OTEL_*` は無視される |
+| `OTEL_LOGS_EXPORTER`           | `otlp`                         | イベント（ログ）だけを送る                               |
+| `OTEL_EXPORTER_OTLP_PROTOCOL`  | `http/json`                    | OTLP/HTTP の JSON。受け口は JSON だけを受ける            |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`  | `.env` の `INGEST_ENDPOINT`    | AWS の受信 Lambda の URL                                 |
+| `OTEL_EXPORTER_OTLP_HEADERS`   | `Authorization=Bearer <token>` | 受信 Lambda の認証                                       |
 
 設定していないもの（つまり Claude Code の既定のまま）:
 
@@ -60,7 +60,7 @@ Loki では属性名のドットが `_` になる（`session.id` → `session_id
 
 `OTEL_METRICS_INCLUDE_*` は名前に反して**イベントの属性にも効く**。既定値の一覧は [otel-reference.md のカーディナリティ制御](../../../skills/plugins/cc-knowledge/skills/claude-code-debugging/otel-reference.md#カーディナリティ制御メトリクスの属性を絞る)。
 
-`user_email` は OAuth でログインしていると全イベントに載る。送り先は自分の VM だけで、TLS で運ばれる。
+`user_email` は OAuth でログインしていると全イベントに載る。送り先は自分の受け口だけで、TLS で運ばれる。
 
 ## 本文・ファイル内容の扱い
 
@@ -74,6 +74,10 @@ Loki では属性名のドットが `_` になる（`session.id` → `session_id
 | ファイル内容・コード片           | メトリクス・イベントには含まれない（トレースは別）                                                     | 届かない                                       |
 
 プラグイン名・マーケットプレイス名は既定でも実名で届く。
+
+### Codex の場合
+
+Codex の `codex.tool_result` は、既定で**コマンドの引数と出力の本文**（出力は 1 件 2,048 バイトまで）を載せる。`just codex-install` は `tool_result.max_bytes = 0` を書き、出力を止める。**引数（実行したコマンド）は止まらずに残る**ので、コマンドラインに秘密を書かない。プロンプト本文は `log_user_prompt = false` で送らない。codex-cli 0.179.0 で確認（2026-12-20）。
 
 ## メトリクス
 

@@ -14,3 +14,7 @@ class ApiError(Exception):
 
 def invalid(message: str) -> ApiError:
     return ApiError(400, "invalid", message)
+
+
+def busy() -> ApiError:
+    return ApiError(503, "busy", "too many simultaneous changes; try again")

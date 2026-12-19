@@ -14,6 +14,7 @@ import os
 import secrets
 import sys
 import time
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
@@ -35,7 +36,7 @@ import boto3
 import handler
 import manage
 import store
-from helpers import TOOLS, Api, create_table
+from helpers import AI, TOOLS, Api, create_table
 from moto import mock_aws
 
 
@@ -89,6 +90,20 @@ def sample_data() -> None:
     worker.act(asked, "claim")
     worker.act(asked, "messages", "2 番目の手順で止まりました。\n続けてよいですか？")
     sender.send("<script>alert(1)</script>", "<img src=x onerror=alert(1)>\n<b>太字にならない</b>")
+
+    sender.send("公開してよいか決める", "差分を見て、可否を返信してください。", audience="human")
+    tomorrow = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    sender.send(
+        "翌日の結果を確かめる", "自分宛のリマインドです。", tomorrow, device="laptop", repo=AI
+    )
+
+    helper = api.device("server")
+    shared = sender.send("3 環境で調べる", "設定の違いを調べてください。", device="desktop")
+    worker.act(shared, "claim")
+    worker.act(shared, "messages", "server の設定も見てください。", target={"device": "server"})
+    helper.act(shared, "messages", "違いはありません。", target={"device": "desktop"})
+    worker.act(shared, "messages", "どちらに揃えますか？", target={"audience": "human"})
+
     for name, token in api.tokens.items():
         print(f"device token ({name}): {token}")
 

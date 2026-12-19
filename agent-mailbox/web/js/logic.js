@@ -18,11 +18,33 @@ export const KIND_LABELS = {
   reopened: '再開',
 };
 
-// lambda/states.py の ACTIONS のうち UI ができるもの
+export const AUDIENCE_LABELS = { human: '人間', ai: 'AI' };
+
+export const REPLY = {
+  name: 'messages',
+  label: '返信する',
+  needsBody: true,
+  takesTarget: true,
+  takesTime: true,
+};
+
+// lambda/states.py の ACTIONS のうち UI ができるもの。takes… は TAKES_TARGET と TAKES_TIME
 const ACTIONS = [
-  { name: 'done', label: '完了にする', from: ['claimed'], needsBody: true },
-  { name: 'release', label: '解放する', from: ['claimed'] },
-  { name: 'decline', label: '却下する', from: ['open', 'claimed'], needsBody: true },
+  {
+    name: 'done',
+    label: '完了にする',
+    from: ['open', 'claimed'],
+    needsBody: true,
+    takesTarget: true,
+  },
+  { name: 'release', label: '解放する', from: ['claimed'], takesTarget: true, takesTime: true },
+  {
+    name: 'decline',
+    label: '却下する',
+    from: ['open', 'claimed'],
+    needsBody: true,
+    takesTarget: true,
+  },
   {
     name: 'cancel',
     label: '取り消す',
@@ -92,14 +114,19 @@ export function partyText(party) {
 }
 
 export function targetText(target) {
-  const parts = [target.device, target.repo && shortRepo(target.repo), target.branch];
+  const parts = [
+    AUDIENCE_LABELS[target.audience],
+    target.device,
+    target.repo && shortRepo(target.repo),
+    target.branch,
+  ];
   return parts.filter(Boolean).join(' · ') || 'どこでも';
 }
 
 /** 入力欄の値を API の宛先にする。空欄は条件にしない。 */
-export function targetFrom({ repo, device, branch }) {
+export function targetFrom({ audience = '', repo, device, branch }) {
   return Object.fromEntries(
-    Object.entries({ repo, device, branch })
+    Object.entries({ audience, repo, device, branch })
       .map(([name, value]) => [name, value.trim()])
       .filter(([, value]) => value),
   );
@@ -107,3 +134,60 @@ export function targetFrom({ repo, device, branch }) {
 
 const TIME = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'short' });
 export const timeText = (value) => (value ? TIME.format(new Date(value)) : '—');
+
+/** API の時刻を `datetime-local` の値にする。ブラウザの時間帯で、分まで。 */
+export function timeToInput(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  const pad = (number, length = 2) => String(number).padStart(length, '0');
+  const day = [pad(date.getFullYear(), 4), pad(date.getMonth() + 1), pad(date.getDate())].join('-');
+  return `${day}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** `datetime-local` の値を API の時刻（UTC）にする。空は「すぐ」。 */
+export const timeFromInput = (value) => (value ? new Date(value).toISOString() : null);
+
+const isFuture = (value, now) => Boolean(value) && new Date(value) > now;
+
+/** 未着手の依頼に付ける印。保存された値ではなく、今の状態から決まる。 */
+export function waitingFor(request, now = new Date()) {
+  if (request.status !== 'open') return null;
+  if (isFuture(request.not_before, now)) return 'time';
+  return request.target.audience === 'human' ? 'human' : null;
+}
+
+/** 開いたら既読になるメッセージ。通知は最後のメッセージ（着手を除く）にしか無い。 */
+export function messageToRead(messages, now = new Date()) {
+  const last = messages.findLast((item) => item.kind !== 'claimed');
+  return last?.target?.audience === 'human' && !isFuture(last.not_before, now) ? last : null;
+}
+
+/** 依頼元の端末が自分に宛てた依頼か。lambda/states.py の _is_reminder と同じ。 */
+function isReminder({ sender, target }) {
+  return (
+    sender.kind === 'device' &&
+    target.audience !== 'human' &&
+    target.device === sender.device &&
+    (target.repo ?? null) === (sender.repo ?? null) &&
+    (!target.branch || target.branch === sender.branch)
+  );
+}
+
+/** Web UI から宛先を省いて書いたときの届け先。lambda/states.py の default_target と同じ。 */
+export function omittedTargetText(request) {
+  const { sender, claimer, target, status } = request;
+  const bySender = sender.kind === 'web';
+  const party = bySender ? claimer : sender;
+  let to = target;
+  if (party?.kind === 'web') to = { audience: 'human' };
+  else if (party) to = { audience: 'ai', device: party.device, repo: party.repo };
+  const name = `「${targetText(to)}」`;
+  if (!['open', 'claimed'].includes(status)) return `宛先を省くと、返信は${name}に届きます。`;
+  const silent = bySender ? !claimer : isReminder(request);
+  const text = silent
+    ? `宛先を省くと、返信は${name}に届き、完了と却下は誰にも知らせません。`
+    : `宛先を省くと、返信・完了・却下は${name}に届きます。`;
+  return status === 'claimed'
+    ? `${text}解放は、今の依頼の宛先のまま未着手に戻します。`
+    : text;
+}

@@ -5,9 +5,12 @@ pk                 sk                              index_pk / index_sk (index "l
 =================  ==============================  =====================================
 ``request#<id>``   ``meta``                        ``status#<status>`` / updated_at#id
 ``request#<id>``   ``message#<id>``                -
-``request#<id>``   ``unread#<inbox>#<msg>#<repo>``  ``inbox#<inbox>`` / created_at#msg
+``request#<id>``   ``notice``                      ``notice#<human|other>`` / from#msg
 ``device``         ``<name>``                      -
 =================  ==============================  =====================================
+
+The notice is the unread last message of the request, if any: one at most, replaced together
+with the request. ``from`` is the time from which it is shown.
 
 TTL deletes late, so a request past ``expires_at`` is treated as gone on every read.
 """
@@ -16,7 +19,7 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -24,9 +27,12 @@ import boto3
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.config import Config
 from botocore.exceptions import ClientError
+from errors import busy
 
 TABLE_NAME = os.environ["TABLE_NAME"]
 INDEX_NAME = "lookup"
+KEEP = object()  # for ``commit``: leave the notice as it is
+MAX_ATTEMPTS = 5
 
 # Created at import: the init phase is the cheapest place for it.
 client = boto3.client(
@@ -143,48 +149,51 @@ def create_request(request: dict) -> bool:
 
 
 def commit(
-    before: dict, after: dict, message: dict | None = None, unread: tuple[dict, ...] = ()
+    before: dict, after: dict, message: dict | None = None, notice: dict | object | None = KEEP
 ) -> None:
-    """Replace ``before`` with ``after``, with its message and unread entries, or raise Conflict.
+    """Replace ``before`` with ``after``, add its message and replace the notice, or raise
+    Conflict. ``notice`` None removes the notice.
 
     ``revision`` changes on every write, so this is a compare-and-set of the whole request.
     """
 
     pk = f"request#{before['id']}"
-    puts = [
+    changes = [
         {
-            "TableName": TABLE_NAME,
-            "Item": _meta_item(after | {"revision": before["revision"] + 1}),
-            "ConditionExpression": "revision = :revision AND #status = :status",
-            "ExpressionAttributeNames": {"#status": "status"},
-            "ExpressionAttributeValues": {
-                ":revision": {"N": str(before["revision"])},
-                ":status": {"S": before["status"]},
-            },
+            "Put": {
+                "TableName": TABLE_NAME,
+                "Item": _meta_item(after | {"revision": before["revision"] + 1}),
+                "ConditionExpression": "revision = :revision AND #status = :status",
+                "ExpressionAttributeNames": {"#status": "status"},
+                "ExpressionAttributeValues": {
+                    ":revision": {"N": str(before["revision"])},
+                    ":status": {"S": before["status"]},
+                },
+            }
         }
     ]
     if message:
-        items = [message | {"pk": pk, "sk": f"message#{message['id']}"}]
-        for entry in unread:
-            items.append(
-                entry
-                | {
-                    "pk": pk,
-                    "sk": f"unread#{entry['inbox']}#{message['id']}#{entry['repo'] or ''}",
-                    "index_pk": f"inbox#{entry['inbox']}",
-                    "index_sk": f"{message['created_at']}#{message['id']}",
-                }
-            )
-        puts += [
+        changes.append(
             {
-                "TableName": TABLE_NAME,
-                "Item": _dump(item),
-                "ConditionExpression": "attribute_not_exists(pk)",
+                "Put": {
+                    "TableName": TABLE_NAME,
+                    "Item": _dump(message | {"pk": pk, "sk": f"message#{message['id']}"}),
+                    "ConditionExpression": "attribute_not_exists(pk)",
+                }
             }
-            for item in items
-        ]
+        )
+    if notice is None:
+        changes.append({"Delete": {"TableName": TABLE_NAME, "Key": _key(pk, "notice")}})
+    elif notice is not KEEP:
+        item = notice | {
+            "pk": pk,
+            "sk": "notice",
+            "index_pk": _notice_pk(notice["target"].get("audience") == "human"),
+            "index_sk": f"{notice['from']}#{notice['message_id']}",
+        }
+        changes.append({"Put": {"TableName": TABLE_NAME, "Item": _dump(item)}})
     try:
-        client.transact_write_items(TransactItems=[{"Put": put} for put in puts])
+        client.transact_write_items(TransactItems=changes)
     except ClientError as error:
         reasons = {reason.get("Code") for reason in error.response.get("CancellationReasons", [])}
         if _is(error, "TransactionCanceledException") and reasons & {
@@ -206,37 +215,60 @@ def sync_expiry(request_id: str) -> None:
     for item in items:
         if item.get("expires_at") == wanted:
             continue
-        change = (
-            {"UpdateExpression": "REMOVE expires_at"}
-            if wanted is None
-            else {
-                "UpdateExpression": "SET expires_at = :at",
-                "ExpressionAttributeValues": {":at": {"N": str(wanted)}},
-            }
+        values = {}
+        condition = "attribute_exists(pk)"
+        if item["sk"] == "notice":
+            # The next message may have replaced it, with an expiry of its own.
+            condition = "message_id = :seen"
+            values[":seen"] = {"S": item["message_id"]}
+        if wanted is None:
+            update = "REMOVE expires_at"
+        else:
+            update = "SET expires_at = :at"
+            values[":at"] = {"N": str(wanted)}
+        _change_item(
+            client.update_item,
+            item,
+            UpdateExpression=update,
+            ConditionExpression=condition,
+            **({"ExpressionAttributeValues": values} if values else {}),
         )
+
+
+def _change_item(operation: Callable, item: dict, **arguments: object) -> bool:
+    """Change one item outside a transaction. False when its condition does not hold."""
+
+    for attempt in range(MAX_ATTEMPTS):
         try:
-            client.update_item(
-                TableName=TABLE_NAME,
-                Key=_key(item["pk"], item["sk"]),
-                ConditionExpression="attribute_exists(pk)",
-                **change,
-            )
+            operation(TableName=TABLE_NAME, Key=_key(item["pk"], item["sk"]), **arguments)
         except ClientError as error:
-            # An unread entry that was read meanwhile must not come back.
-            if not _is(error, "ConditionalCheckFailedException"):
+            if _is(error, "ConditionalCheckFailedException"):
+                return False
+            if not _is(error, "TransactionConflictException"):
                 raise
+            time.sleep(0.02 * 2**attempt)
+        else:
+            return True
+    raise busy()
 
 
 def delete_request(request_id: str) -> None:
     """Delete the request first: without it no reply can be added behind the sweep."""
 
-    client.delete_item(TableName=TABLE_NAME, Key=_key(f"request#{request_id}", "meta"))
-    delete_items(partition(request_id))
+    _change_item(client.delete_item, {"pk": f"request#{request_id}", "sk": "meta"})
+    for item in partition(request_id):
+        _change_item(client.delete_item, item)
 
 
-def delete_items(items: list[dict]) -> None:
-    for item in items:
-        client.delete_item(TableName=TABLE_NAME, Key=_key(item["pk"], item["sk"]))
+def delete_notice(notice: dict) -> bool:
+    """False when another message has replaced it."""
+
+    return _change_item(
+        client.delete_item,
+        notice,
+        ConditionExpression="message_id = :seen",
+        ExpressionAttributeValues={":seen": {"S": notice["message_id"]}},
+    )
 
 
 def by_status(status: str, before: str | None = None) -> Iterator[dict]:
@@ -255,22 +287,30 @@ def by_status(status: str, before: str | None = None) -> Iterator[dict]:
     return filter(is_live, found)
 
 
-def unread_in(inbox: str) -> list[dict]:
-    """Unread entries of an inbox, oldest first."""
+def _notice_pk(human: bool) -> str:
+    return f"notice#{'human' if human else 'other'}"
 
-    return list(
-        _query(
-            IndexName=INDEX_NAME,
-            KeyConditionExpression="index_pk = :pk",
-            ExpressionAttributeValues={":pk": {"S": f"inbox#{inbox}"}},
-        )
+
+def notices(*, human: bool, now: str) -> list[dict]:
+    """The notices whose time has come."""
+
+    found = _query(
+        IndexName=INDEX_NAME,
+        KeyConditionExpression="index_pk = :pk AND index_sk < :end",
+        ExpressionAttributeValues={
+            ":pk": {"S": _notice_pk(human)},
+            ":end": {"S": f"{now}$"},  # "$" sorts right after "#"
+        },
     )
+    # ``from`` is not projected, but it is part of the key.
+    return [notice | {"from": notice["index_sk"].partition("#")[0]} for notice in found]
 
 
 def get_requests(request_ids: list[str]) -> dict[str, dict]:
     """Live requests by ID; missing and expired ones are left out."""
 
     found = {}
+    request_ids = list(dict.fromkeys(request_ids))  # duplicates are an error for DynamoDB
     for start in range(0, len(request_ids), 100):
         pending = {
             TABLE_NAME: {

@@ -1,13 +1,18 @@
-// 件名・本文・宛先の入力欄。作成と編集で使う。
+// 件名・本文・宛先・受信可能時刻の入力欄。作成と編集で使い、宛先と時刻は返信でも使う。
 
 import { field, h } from '../dom.js';
-import { targetFrom } from '../logic.js';
+import { AUDIENCE_LABELS, targetFrom, timeFromInput, timeToInput } from '../logic.js';
 
 /** `devices` は端末の一覧を返す Promise。届く前でも、届かなくても入力できる。 */
-export function requestFields(initial, devices) {
-  const target = initial.target ?? {};
-  const title = h('input', { name: 'title', required: true, maxlength: 200, autocomplete: 'off' });
-  const body = h('textarea', { name: 'body', required: true, rows: 10 });
+export function targetFields(target, devices, legend) {
+  // 欄の無い条件も、編集で落とさずに送り直す
+  const { audience: _a, repo: _r, device: _d, branch: _b, ...others } = target;
+  const audience = h(
+    'select',
+    { name: 'audience' },
+    h('option', { value: '' }, '指定しない'),
+    Object.entries(AUDIENCE_LABELS).map(([value, label]) => h('option', { value }, label)),
+  );
   const repo = h('input', {
     name: 'repo',
     placeholder: 'owner/name',
@@ -18,8 +23,7 @@ export function requestFields(initial, devices) {
   const device = h('select', { name: 'device' }, h('option', { value: '' }, '指定しない'));
   const addDevice = (name) => device.append(h('option', { value: name }, name));
 
-  title.value = initial.title ?? '';
-  body.value = initial.body ?? '';
+  audience.value = target.audience ?? '';
   repo.value = target.repo ?? '';
   branch.value = target.branch ?? '';
   if (target.device) {
@@ -38,24 +42,65 @@ export function requestFields(initial, devices) {
   );
 
   return {
+    element: h(
+      'fieldset',
+      {},
+      h('legend', {}, legend),
+      field('種別', audience, '人間を選ぶと、AI には知らせず、この画面にだけ表示します。'),
+      field('リポジトリ', repo),
+      field('端末', device),
+      hint,
+      field('ブランチ', branch),
+    ),
+    read: () => ({
+      ...others,
+      ...targetFrom({
+        audience: audience.value,
+        repo: repo.value,
+        device: device.value,
+        branch: branch.value,
+      }),
+    }),
+  };
+}
+
+export function timeField(initial) {
+  // 年が 4 桁を超える入力を防ぐ
+  const input = h('input', { name: 'not_before', type: 'datetime-local', max: '9999-12-31T23:59' });
+  const shown = timeToInput(initial);
+  input.value = shown;
+  return {
+    element: field('受信可能時刻（任意）', input, 'この時刻まで AI に知らせません。空ならすぐ知らせます。'),
+    // 欄は分までなので、触っていなければ元の時刻のまま返す
+    read: () => (shown && input.value === shown ? initial : timeFromInput(input.value)),
+  };
+}
+
+export function requestFields(initial, devices) {
+  const title = h('input', { name: 'title', required: true, maxlength: 200, autocomplete: 'off' });
+  const body = h('textarea', { name: 'body', required: true, rows: 10 });
+  const target = targetFields(
+    initial.target ?? {},
+    devices,
+    '宛先（すべて任意。空ならどの環境でも受けられます）',
+  );
+  const notBefore = timeField(initial.not_before);
+  title.value = initial.title ?? '';
+  body.value = initial.body ?? '';
+
+  return {
     elements: [
       field('件名', title),
       field('本文', body, '受け手は会話を知りません。目的・対象のブランチ・期待する結果を書いてください。'),
-      h(
-        'fieldset',
-        {},
-        h('legend', {}, '宛先（すべて任意。空ならどの環境でも受けられます）'),
-        field('リポジトリ', repo),
-        field('端末', device),
-        hint,
-        field('ブランチ', branch),
-      ),
+      target.element,
+      notBefore.element,
     ],
     focus: () => title.focus(),
     read: () => ({
       title: title.value.trim(),
       body: body.value.trim(),
-      target: targetFrom({ repo: repo.value, device: device.value, branch: branch.value }),
+      target: target.read(),
+      not_before: notBefore.read(),
     }),
   };
 }

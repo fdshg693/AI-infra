@@ -2,6 +2,7 @@
 
 import json
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import devices
@@ -61,6 +62,11 @@ class Clock:
 
     def sleep(self, seconds):
         self.now += seconds
+
+    def later(self, seconds):
+        """The time that many seconds from now, as a client writes it."""
+
+        return datetime.fromtimestamp(self.now + seconds, timezone(timedelta(hours=9))).isoformat()
 
 
 def new_id():
@@ -126,14 +132,16 @@ class Device:
             "POST", "/api/device" + path, {"session": self.session} | body, self.headers()
         )
 
-    def send(self, title="title", body="body", **target):
-        status, payload = self.post("/requests", id=new_id(), title=title, body=body, target=target)
+    def send(self, title="title", body="body", not_before=None, **target):
+        fields = {"id": new_id(), "title": title, "body": body, "not_before": not_before}
+        status, payload = self.post("/requests", **fields, target=target)
         assert status == 200, payload
         return payload["request"]["id"]
 
-    def act(self, request_id, action, body="text", message_id=None):
+    def act(self, request_id, action, body="text", message_id=None, **extra):
         name = "claim_id" if action == "claim" else "message_id"
         fields = {name: message_id or new_id()} | ({} if action == "claim" else {"body": body})
+        fields |= extra
         return self.post(f"/requests/{request_id}/{action}", **fields)
 
     def inbox(self):
