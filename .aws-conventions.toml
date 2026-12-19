@@ -1,0 +1,14 @@
+version = "1.1.0"
+repo = "AI-infra"
+
+[[project]]
+path = "agent-mailbox"
+repo_path = "AI-infra/agent-mailbox"
+
+[[project]]
+path = "skill-tools-telemetry"
+repo_path = "AI-infra/skill-tools-telemetry"
+
+[[project]]
+path = "ai-logs"
+repo_path = "AI-infra/ai-logs"
