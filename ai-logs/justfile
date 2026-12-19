@@ -151,6 +151,29 @@ archive-pull *args:
 archive-search *args:
     uv run --with-requirements {{archive_reqs}} python {{archive_script}} search "$@"
 
+# --- AWS receiver (Function URL -> Lambda -> S3), the successor of the VM ---
+# Its own root module and state (terraform/ingest). Prereq: AWS credentials and terraform/ingest/terraform.tfvars.
+
+# Make a new OTLP token: the token goes to .env (INGEST_TOKEN), its sha256 to terraform.tfvars. Prints neither
+ingest-token:
+    @{{python}} {{scripts_dir}}/manage.py token
+
+# Terraform (AWS receiver): connect to the shared state bucket
+ingest-init:
+    @{{python}} {{scripts_dir}}/manage.py init
+
+# Terraform (AWS receiver): show the changes and save the plan for `just ingest-apply`
+ingest-plan:
+    @{{python}} {{scripts_dir}}/manage.py plan
+
+# Terraform (AWS receiver): apply the saved plan, only when it destroys nothing, and write INGEST_ENDPOINT to .env
+ingest-apply:
+    @{{python}} {{scripts_dir}}/manage.py apply
+
+# E2E-verify the AWS receiver with a synthetic log (service.name=ai-logs-verify, stays in S3): 200 / 401 / 404 and one object
+verify-ingest:
+    @{{python}} {{scripts_dir}}/manage.py verify
+
 # --- Local dev machine client settings (Claude Code / Codex CLI OTLP export) ---
 # Prereq: .env must exist in this directory with SERVER_IP / OTLP_AUTH_TOKEN filled in
 # (cp .env.example .env; see docs/client-setup.md for where the values come from).
@@ -179,6 +202,6 @@ codex-install:
 codex-purge:
     @{{python}} {{scripts_dir}}/client_env.py codex-purge
 
-# Unit tests (temporary home; nothing is sent)
+# Unit tests (temporary home, stubbed AWS; nothing is sent)
 test:
-    uv run --no-project --python '>=3.11' --with pytest python -m pytest tests
+    uv run --no-project --python '>=3.11' --with pytest --with boto3 python -m pytest tests

@@ -88,10 +88,15 @@ infra/ai-logs/
 │   ├── main.tf
 │   ├── outputs.tf
 │   ├── terraform.tfvars.example   # 実際の値は terraform.tfvars（gitignore対象）
-│   └── archive/               # Azure Blob アーカイブ（RG・ストレージアカウント・コンテナ）の IaC。state は VM と別
-│       ├── provider.tf / variables.tf / main.tf / outputs.tf
-│       └── terraform.tfvars.example   # subscription_id・storage_account_name（実体は gitignore）
+│   ├── archive/               # Azure Blob アーカイブ（RG・ストレージアカウント・コンテナ）の IaC。state は VM と別
+│   │   ├── provider.tf / variables.tf / main.tf / outputs.tf
+│   │   └── terraform.tfvars.example   # subscription_id・storage_account_name（実体は gitignore）
+│   └── ingest/                # AWS の受け口（受信 Lambda・S3・予算）の IaC。state は共有 state バケット
+├── lambda/
+│   ├── handler.py             # 受信 Lambda（OTLP の JSON を確かめて S3 に保存する）
+│   └── stopper.py             # 停止用 Lambda（予算を超えたら受信 Lambda を止める）
 ├── scripts/
+│   ├── manage.py              # AWS の受け口の plan・apply・トークン発行・動作確認（justfile の ingest-*）
 │   ├── client_env.py          # Claude Code・Codex CLI の送信設定を端末に入れるスクリプト（justfileから呼ばれる）
 │   └── archive_azure.sh       # archive-env の実体（Terraform の output の接続文字列を VM とローカルの .env へ書く。VM にはコピーしない）
 ├── justfile                   # Terraform・VMセットアップ・デプロイ・動作確認のレシピ集
@@ -127,6 +132,43 @@ Loki + Grafana + OTel Collector を 1コア/1GB の VM で同時稼働させる�
 - OTLP 受信エンドポイントは TLS（Caddy）+ `bearertokenauth`。外に出すポートは compose の `ports` で決まり、`80`（ACME の HTTP-01。証明書の取得・更新に要る）と `4318`（OTLP/HTTP over TLS）だけ。Collector の 4317/4318 はホストに公開せず、平文の OTLP は外から届かない。トークンなしのリクエストは 401（`just verify-otlp-auth`）、証明書と平文の拒否は `just verify-tls` で確認できる
 - 証明書は Let's Encrypt の IP アドレス証明書（`shortlived` プロファイル、有効 160 時間）。公的 CA なのでクライアント側に CA の設定は要らない（Windows・WSL の Claude Code で確認済み）。Caddy が期限前に自動更新し、VM が長く止まっていても起動時に取り直す。80 番を閉じると更新できなくなる
 - gRPC（4317）は公開していない。Claude Code の gRPC エクスポータ（grpc-js）は接続先の IP をそのまま TLS の servername に渡し、Node が `ERR_INVALID_ARG_VALUE` で拒否するため、IP 証明書では使えない。Claude Code は OTLP/HTTP（`http/protobuf`）で送る
+
+## AWS の受け口（VM の後継）
+
+VM を置き換えるための受け口。**まだ端末の送信先ではない**（今の送信先は VM のまま）。
+
+```text
+OTLP/HTTP（JSON）+ Bearer ─▶ Lambda Function URL ─▶ 受信 Lambda ─▶ S3  otlp/yyyy/mm/dd/<本文の sha256>.json.gz
+                                                      ▲ 予約同時実行を 0 にする
+      AWS Budgets（月 1 USD の実績超過）─▶ SNS ─▶ 停止用 Lambda
+```
+
+受け付けるのは、圧縮していない `application/json` の `POST /v1/logs`（2 MB まで）だけ。本文は加工せずに保存し、同じ本文の再送は増えない。応答は [`lambda/handler.py`](lambda/handler.py) の冒頭にまとめてある。
+
+### 作成・変更
+
+AWS の認証情報が要る。タグと state は共通規約に従う（[infra/AGENTS.md](../AGENTS.md#aws-の共通規約)）。
+
+```sh
+cp terraform/ingest/terraform.tfvars.example terraform/ingest/terraform.tfvars  # budget_email を埋める
+just ingest-token    # 最初の 1 回と、トークンを替えるとき
+just ingest-plan     # 差分を表示し、temp/ingest.tfplan に保存する
+just ingest-apply    # 保存した plan だけを適用し、URL を .env の INGEST_ENDPOINT に書く
+just verify-ingest   # 合成データを送り、200・401・404 と S3 のオブジェクトを確かめる
+```
+
+- 別の端末で変えるときは、先に `terraform.tfvars` を写す。`token_sha256s` が欠けたまま apply すると、そのトークンの端末がすべて 401 になる。
+- `ingest-token` は今のトークンを残して足すので、新旧の両方が通る。全端末を替えたら、`terraform.tfvars` から古い行を消して apply する。
+- 受信 Lambda・Function URL・バケットには `prevent_destroy` を付けてある。作り直すと URL が変わり、全端末の設定がやり直しになる。
+
+### 費用と悪用への備え
+
+常時稼働のリソースは無く、通常の利用（月約 1.4 万リクエスト）なら月約 0.07 USD。
+
+- **同時実行は 5（最大 50 リクエスト/秒）** — 超えた分は 429 になる。Claude Code は再送するが、Codex は再送しないので、その分のログは失われる。
+- **月の実績が 1 USD を超えると自動で止まる** — 予算の反映は 1 日最大 3 回なので、止まるまで 1 日程度かかりうる。止まっている間のログは失われる。
+- **再開は `just ingest-plan` → `just ingest-apply`** — 通知は月 1 回だけなので、月の途中で再開すると、その月はもう自動では止まらない。
+- **トークンが漏れたら**、`terraform.tfvars` からその sha256 を消して apply し、`otlp/` の不審なオブジェクトを消す。止まるまでの最悪値は 1 日約 20 USD・約 8.6 TB の書き込み。トークンで読み出しと削除はできない。
 
 ## 端末側の設定
 
