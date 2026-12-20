@@ -15,6 +15,7 @@ Blob keys are UTC: yyyy/mm/dd.jsonl.gz and _status/yyyy/mm/dd.ok
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import gzip
 import io
@@ -112,10 +113,8 @@ def load_env_files() -> None:
         Path("/opt/ai-logs/.env"),
         Path.cwd() / ".env",
     ]
-    try:
+    with contextlib.suppress(IndexError):
         candidates.insert(1, Path(__file__).resolve().parents[2] / ".env")
-    except IndexError:
-        pass
     seen: set[Path] = set()
     for path in candidates:
         try:
