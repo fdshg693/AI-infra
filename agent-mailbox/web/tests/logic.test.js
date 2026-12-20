@@ -1,11 +1,24 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { actionsFor, linkify, listHash, parseRoute, partyText, targetFrom, targetText } from '../js/logic.js';
+import {
+  actionsFor,
+  linkify,
+  listHash,
+  messageToRead,
+  omittedTargetText,
+  parseRoute,
+  partyText,
+  targetFrom,
+  targetText,
+  timeFromInput,
+  timeToInput,
+  waitingFor,
+} from '../js/logic.js';
 
 test('状態ごとの操作', () => {
   const names = (status) => actionsFor(status).map((action) => action.name);
-  assert.deepEqual(names('open'), ['decline', 'cancel']);
+  assert.deepEqual(names('open'), ['done', 'decline', 'cancel']);
   assert.deepEqual(names('claimed'), ['done', 'release', 'decline', 'cancel']);
   assert.deepEqual(names('done'), ['reopen']);
   assert.deepEqual(names('declined'), ['reopen']);
@@ -52,6 +65,82 @@ test('宛先と相手の表示', () => {
   assert.deepEqual(targetFrom({ repo: ' owner/name ', device: '', branch: ' ' }), {
     repo: 'owner/name',
   });
+  assert.equal(targetText({ audience: 'human' }), '人間');
+  assert.equal(targetText({ audience: 'ai', device: 'a' }), 'AI · a');
+  const empty = { audience: '', repo: '', device: '', branch: '' };
+  assert.deepEqual(targetFrom(empty), {});
+  assert.deepEqual(targetFrom({ ...empty, audience: 'human' }), { audience: 'human' });
+});
+
+test('時刻の入力はブラウザの時間帯で読み、UTC で送る', () => {
+  assert.equal(timeFromInput(''), null);
+  assert.equal(timeToInput(null), '');
+  const local = '2026-12-21T09:05';
+  assert.equal(timeFromInput(local), new Date(2026, 11, 21, 9, 5).toISOString());
+  assert.equal(timeToInput(timeFromInput(local)), local);
+  // サーバーが返す桁
+  assert.equal(timeToInput(timeFromInput(local).replace('.000Z', '.000000Z')), local);
+});
+
+const now = new Date('2026-12-20T00:00:00Z');
+const past = '2026-12-19T00:00:00.000000Z';
+const future = '2026-12-21T00:00:00.000000Z';
+
+test('対応待ちと受信待ち', () => {
+  const waiting = (status, target, not_before = null) =>
+    waitingFor({ status, target, not_before }, now);
+  assert.equal(waiting('open', { audience: 'human' }), 'human');
+  assert.equal(waiting('open', { audience: 'human' }, past), 'human');
+  assert.equal(waiting('open', { audience: 'human' }, future), 'time');
+  assert.equal(waiting('open', { audience: 'ai' }, future), 'time');
+  assert.equal(waiting('open', { audience: 'ai' }), null);
+  assert.equal(waiting('open', {}), null);
+  assert.equal(waiting('claimed', { audience: 'human' }, future), null);
+  assert.equal(waiting('done', { audience: 'human' }), null);
+});
+
+test('既読にするのは、時刻が来た人間宛の最後のメッセージだけ', () => {
+  const item = (id, audience, more = {}) => ({
+    id,
+    kind: 'reply',
+    author: { kind: 'device' },
+    target: { audience },
+    not_before: null,
+    ...more,
+  });
+  const read = (...messages) => messageToRead(messages, now)?.id;
+  assert.equal(read(), undefined);
+  assert.equal(read(item('a', 'human')), 'a');
+  assert.equal(read(item('a', 'human', { author: { kind: 'web' } })), 'a');
+  assert.equal(read(item('a', 'human'), item('b', 'ai')), undefined);
+  assert.equal(read(item('a', 'human'), item('b', null, { kind: 'claimed', target: null })), 'a');
+  assert.equal(read(item('a', 'human', { not_before: future })), undefined);
+  assert.equal(read(item('a', 'human', { not_before: past })), 'a');
+  assert.equal(read(item('a', 'human', { target: null })), undefined);
+});
+
+test('宛先を省いたときの届け先の説明', () => {
+  const web = { kind: 'web' };
+  const device = { kind: 'device', device: 'a', repo: 'github.com/owner/name', branch: 'main' };
+  const other = { ...device, device: 'b' };
+  const text = (request) =>
+    omittedTargetText({ status: 'open', claimer: null, target: {}, ...request });
+  // 依頼元が端末
+  assert.match(text({ sender: device }), /返信・完了・却下は「AI · a · owner\/name」に届きます/);
+  assert.match(text({ sender: device, claimer: other, status: 'claimed' }), /「AI · a · .*解放は/);
+  // 自分宛のリマインド
+  const own = { device: 'a', repo: device.repo };
+  assert.match(text({ sender: device, target: own }), /「AI · a · .*完了と却下は誰にも知らせません/);
+  assert.doesNotMatch(text({ sender: device, target: { device: 'a' } }), /知らせません/);
+  assert.doesNotMatch(
+    text({ sender: device, target: { ...own, audience: 'human' } }),
+    /知らせません/,
+  );
+  // 依頼元が Web UI
+  const target = { audience: 'human' };
+  assert.match(text({ sender: web, target }), /返信は「人間」に届き、完了と却下は誰にも知らせません/);
+  assert.match(text({ sender: web, claimer: other, status: 'claimed' }), /完了・却下は「AI · b · /);
+  assert.doesNotMatch(text({ sender: web, claimer: other, status: 'done' }), /完了|解放/);
 });
 
 test('HTML として差し込む処理と、外部の読み込みが無い', () => {

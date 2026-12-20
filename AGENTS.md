@@ -11,7 +11,13 @@
 
 ## AWS の共通規約
 
-aws-study と同じ AWS アカウントを使う。AWS のリソースを作る・変えるときは、aws-study の `external/README.md` の規約に従う（アンブレラの `temp/aws-conventions/` にシンボリックリンクを張って読む。gitignore 済みなので、無い端末では張り直す）。
+aws-study と同じ AWS アカウントを使う。AWS のリソースを作る・変えるときは、private リポジトリ [aws-conventions](https://github.com/fdshg693/aws-conventions) の、`.aws-conventions.toml` の `version` に書いた版に従う（手元の clone で `git show v<版>:README.md` のように読む。アンブレラの `temp/aws-conventions/` のリンクで見えるのは、記録した版ではなく最新の中身）。このリポジトリは公開なので、規約の文書をコピーして置かない。
+
+Terraform を変えたら、このリポジトリのルートで検査する（`@v` の後は `.aws-conventions.toml` の `version` と揃える。規約リポジトリの読み取り権限が要るので、CI には入れない）。
+
+```sh
+uvx --from git+https://github.com/fdshg693/aws-conventions@v1.1.0 aws-conventions .
+```
 
 - タグ: すべての `provider "aws"` の `default_tags` に `Repo = "AI-infra"`、`RepoPath = "AI-infra/<フォルダ>"` を文字列リテラルで書く。`aws_ce_cost_allocation_tag` は作らない。
 - state: アカウントの共有 state バケットに `key = <RepoPath>/<env>/terraform.tfstate` で置く。state バケット・ロックテーブルを作らない。

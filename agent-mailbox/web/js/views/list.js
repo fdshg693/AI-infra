@@ -1,4 +1,4 @@
-import { errorText, field, h, time, whileDisabled } from '../dom.js';
+import { errorText, field, h, statusBadges, time, whileDisabled } from '../dom.js';
 import { listHash, partyText, STATUS_LABELS, targetText } from '../logic.js';
 
 const PAGE = 50;
@@ -100,13 +100,14 @@ function row(request) {
         'span',
         { class: 'request-title' },
         request.unread && h('span', { class: 'badge new' }, '未読'),
-        h('span', { class: `badge ${request.status}` }, STATUS_LABELS[request.status]),
+        statusBadges(request),
         h('strong', {}, request.title),
       ),
       h(
         'span',
         { class: 'meta' },
         h('span', {}, `宛先: ${targetText(request.target)}`),
+        request.not_before && h('span', {}, '受信可能: ', time(request.not_before)),
         h('span', {}, `送信: ${partyText(request.sender)}`),
         request.claimer && h('span', {}, `着手: ${partyText(request.claimer)}`),
         h('span', {}, '更新: ', time(request.updated_at)),

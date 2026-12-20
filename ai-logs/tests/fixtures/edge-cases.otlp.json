@@ -1,0 +1,293 @@
+{
+  "resourceLogs": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "edge-check"
+            }
+          },
+          {
+            "key": "both",
+            "value": {
+              "stringValue": "resource"
+            }
+          }
+        ]
+      },
+      "scopeLogs": [
+        {
+          "scope": {
+            "name": "s",
+            "attributes": [
+              {
+                "key": "both",
+                "value": {
+                  "stringValue": "scope"
+                }
+              },
+              {
+                "key": "sc.attr",
+                "value": {
+                  "stringValue": "v"
+                }
+              }
+            ]
+          },
+          "logRecords": [
+            {
+              "timeUnixNano": "1797693470882939000",
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "edge"
+                  }
+                },
+                {
+                  "key": "arr",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "stringValue": "a<b"
+                        },
+                        {
+                          "intValue": "2"
+                        },
+                        {
+                          "boolValue": true
+                        },
+                        {
+                          "doubleValue": 0.5
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "kv",
+                  "value": {
+                    "kvlistValue": {
+                      "values": [
+                        {
+                          "key": "x.y",
+                          "value": {
+                            "stringValue": "é"
+                          }
+                        },
+                        {
+                          "key": "n",
+                          "value": {
+                            "intValue": 3
+                          }
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "d.small",
+                  "value": {
+                    "doubleValue": 1.23e-05
+                  }
+                },
+                {
+                  "key": "d.int",
+                  "value": {
+                    "doubleValue": 2.0
+                  }
+                },
+                {
+                  "key": "d.big",
+                  "value": {
+                    "doubleValue": 1.5e+21
+                  }
+                },
+                {
+                  "key": "d.cost",
+                  "value": {
+                    "doubleValue": 0.0149105
+                  }
+                },
+                {
+                  "key": "i.str",
+                  "value": {
+                    "intValue": "42"
+                  }
+                },
+                {
+                  "key": "b.f",
+                  "value": {
+                    "boolValue": false
+                  }
+                },
+                {
+                  "key": "empty",
+                  "value": {
+                    "stringValue": ""
+                  }
+                },
+                {
+                  "key": "a-b/c",
+                  "value": {
+                    "stringValue": "dash"
+                  }
+                },
+                {
+                  "key": "9lead",
+                  "value": {
+                    "stringValue": "digit"
+                  }
+                },
+                {
+                  "key": "both",
+                  "value": {
+                    "stringValue": "record"
+                  }
+                },
+                {
+                  "key": "noval"
+                }
+              ],
+              "body": {
+                "stringValue": "plain"
+              }
+            },
+            {
+              "timeUnixNano": "1797693470882939000",
+              "attributes": [
+                {
+                  "key": "event.name",
+                  "value": {
+                    "stringValue": "edge"
+                  }
+                },
+                {
+                  "key": "arr",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "stringValue": "a<b"
+                        },
+                        {
+                          "intValue": "2"
+                        },
+                        {
+                          "boolValue": true
+                        },
+                        {
+                          "doubleValue": 0.5
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "kv",
+                  "value": {
+                    "kvlistValue": {
+                      "values": [
+                        {
+                          "key": "x.y",
+                          "value": {
+                            "stringValue": "é"
+                          }
+                        },
+                        {
+                          "key": "n",
+                          "value": {
+                            "intValue": 3
+                          }
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "d.small",
+                  "value": {
+                    "doubleValue": 1.23e-05
+                  }
+                },
+                {
+                  "key": "d.int",
+                  "value": {
+                    "doubleValue": 2.0
+                  }
+                },
+                {
+                  "key": "d.big",
+                  "value": {
+                    "doubleValue": 1.5e+21
+                  }
+                },
+                {
+                  "key": "d.cost",
+                  "value": {
+                    "doubleValue": 0.0149105
+                  }
+                },
+                {
+                  "key": "i.str",
+                  "value": {
+                    "intValue": "42"
+                  }
+                },
+                {
+                  "key": "b.f",
+                  "value": {
+                    "boolValue": false
+                  }
+                },
+                {
+                  "key": "empty",
+                  "value": {
+                    "stringValue": ""
+                  }
+                },
+                {
+                  "key": "a-b/c",
+                  "value": {
+                    "stringValue": "dash"
+                  }
+                },
+                {
+                  "key": "9lead",
+                  "value": {
+                    "stringValue": "digit"
+                  }
+                },
+                {
+                  "key": "both",
+                  "value": {
+                    "stringValue": "record"
+                  }
+                },
+                {
+                  "key": "noval"
+                }
+              ],
+              "body": {
+                "kvlistValue": {
+                  "values": [
+                    {
+                      "key": "k",
+                      "value": {
+                        "intValue": "1"
+                      }
+                    }
+                  ]
+                }
+              },
+              "severityNumber": 17
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
