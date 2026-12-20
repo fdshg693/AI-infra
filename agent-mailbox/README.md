@@ -78,6 +78,8 @@ just user-create  # Web UI のユーザーを作る（初回だけ。仮パス�
 1. 下の「端末」の手順（または Web UI の「端末」画面）で登録し、トークンを控える。
 2. その端末で `agent-mailbox init` を実行する（[CLI のセットアップ](../../tools/agent-mailbox/README.md#セットアップ)）。
 
+CLI は端末ごとに更新する。サーバーの最低版より古い CLI は送受信できず、エラーに必要な版と更新方法が出る。
+
 ## 端末
 
 端末名は `a-z`・`0-9`・`-` の 40 文字まで。Web UI と同じ操作を、AWS の権限で手元からも行える。
@@ -113,6 +115,15 @@ just device-revoke <端末名>    # 失効させる
 ```
 
 `origin` と `branch` は、無ければ `null`。URL の認証情報は送る前に除く。
+
+CLI は `User-Agent: agent-mailbox/<X.Y.Z>` で版を申告する。最低版より古いと、処理の前に 426 で断る。版を読み取れない呼び出し（受信フックなど）は断らない。
+
+トークンと端末名の検査を通った応答には、エラーも含めて次のヘッダが付く。正本は [`lambda/versions.py`](lambda/versions.py)。
+
+| 応答ヘッダ                        | 意味                                                      |
+| --------------------------------- | --------------------------------------------------------- |
+| `X-Agent-Mailbox-Minimum-Cli`     | 最低版。これより古い CLI は断る                           |
+| `X-Agent-Mailbox-Recommended-Cli` | 推奨版。これより古くても処理する。更新を促すのは CLI の側 |
 
 | 経路                                                 | 本文（`session` 以外）                                                  |
 | ---------------------------------------------------- | ----------------------------------------------------------------------- |
@@ -156,6 +167,7 @@ just device-revoke <端末名>    # 失効させる
 | 403        | `device_mismatch`（トークンと端末名が違う）・`not_allowed`                                                                                                                    |
 | 404・405   | `not_found`・`method_not_allowed`                                                                                                                                             |
 | 409        | `already_claimed`（`claimer`・`maybe_self` 付き）・`invalid_state`・`version_conflict`（最新の `request` 付き）・`claim_ended`・`id_conflict`・`thread_full`・`device_exists` |
+| 426        | `cli_outdated`（CLI が最低版より古い。`message` に更新方法）                                                                                                                  |
 | 500・503   | `internal`・`busy`。同じ ID で送り直してよい                                                                                                                                  |
 
 件名は 200 文字、本文は 1 件 20 KB、返信は 1 依頼 200 件まで。

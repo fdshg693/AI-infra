@@ -78,6 +78,7 @@ class Api:
 
     def __init__(self):
         self.tokens = {}
+        self.response_headers = {}  # of the last call
 
     def raw(self, method, path, body=None, headers=None, claims=None, query=None):
         event = {
@@ -92,6 +93,7 @@ class Api:
         if claims is not None:
             event["requestContext"]["authorizer"] = {"jwt": {"claims": claims}}
         response = handler.lambda_handler(event, None)
+        self.response_headers = response["headers"]
         return response["statusCode"], json.loads(response["body"])
 
     def ui(self, method, path, body=None, query=None):
@@ -117,12 +119,14 @@ class Device:
 
     def __init__(self, api, name, session):
         self.api, self.name, self.session = api, name, session
+        self.user_agent = None
 
     def headers(self):
-        return {
+        headers = {
             "authorization": f"Bearer {self.api.tokens[self.name]}",
             "x-agent-mailbox-device": self.name,
         }
+        return headers if self.user_agent is None else headers | {"user-agent": self.user_agent}
 
     def get(self, path, **query):
         return self.api.raw("GET", "/api/device" + path, headers=self.headers(), query=query)

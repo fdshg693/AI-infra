@@ -22,6 +22,7 @@ import devices
 import mailbox
 import states
 import validate
+import versions
 from errors import ApiError, invalid
 from states import Actor
 
@@ -211,11 +212,8 @@ def _body(event: dict) -> dict:
         raise invalid("request body: not valid JSON") from None
 
 
-def _dispatch(event: dict) -> dict:
-    area, _, rest = event["rawPath"].removeprefix("/api/").partition("/")
+def _dispatch(event: dict, area: str, rest: str, device: str | None) -> dict:
     method = event["requestContext"]["http"]["method"]
-    # Authentication comes first: an anonymous caller learns nothing about the routes.
-    device = _authenticate(area, event)
     known_path = False
     for route_area, route_method, path, operation, needs_session in ROUTES:
         match = re.fullmatch(path, f"/{rest}") if route_area == area else None
@@ -235,21 +233,29 @@ def _dispatch(event: dict) -> dict:
     raise ApiError(404, "not_found", "no such path")
 
 
-def _response(status: int, payload: dict) -> dict:
+def _response(status: int, payload: dict, headers: dict[str, str]) -> dict:
     return {
         "statusCode": status,
-        "headers": {"content-type": "application/json", "cache-control": "no-store"},
+        "headers": {"content-type": "application/json", "cache-control": "no-store"} | headers,
         "body": json.dumps(payload, ensure_ascii=False),
     }
 
 
 def lambda_handler(event: dict, context: object) -> dict:
+    headers: dict[str, str] = {}
     try:
-        return _response(200, _dispatch(event))
+        area, _, rest = event["rawPath"].removeprefix("/api/").partition("/")
+        # Authentication comes first: an anonymous caller learns nothing about the routes.
+        device = _authenticate(area, event)
+        if area == "device":
+            headers = versions.response_headers()  # on errors from here on as well
+            # Before the route and the body: an old CLI may get those wrong.
+            versions.check(event.get("headers", {}).get("user-agent", ""))
+        return _response(200, _dispatch(event, area, rest, device), headers)
     except ApiError as error:
-        return _response(error.status, error.payload)
+        return _response(error.status, error.payload, headers)
     except Exception as error:  # noqa: BLE001 - the last resort must not leak the message
         # Type and place only: messages can quote request contents.
         frame = traceback.extract_tb(error.__traceback__)[-1]
         logger.error("%s at %s:%s", type(error).__name__, frame.name, frame.lineno)
-        return _response(500, {"error": {"code": "internal", "message": "internal error"}})
+        return _response(500, {"error": {"code": "internal", "message": "internal error"}}, headers)
