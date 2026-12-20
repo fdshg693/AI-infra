@@ -15,7 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import client_env
 
 TOKEN = "dummytoken0123"
-HOST = "ai-logs.example"
+ENDPOINT = "https://ai-logs.example"
+ENV = f"INGEST_ENDPOINT={ENDPOINT}/\nINGEST_TOKEN={TOKEN}\n"
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="exercises the macOS/Linux paths")
 
@@ -23,7 +24,7 @@ pytestmark = pytest.mark.skipif(os.name == "nt", reason="exercises the macOS/Lin
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     env_file = tmp_path / ".env"
-    env_file.write_text(f"SERVER_IP={HOST}\nOTLP_AUTH_TOKEN={TOKEN}\n")
+    env_file.write_text(ENV)
     monkeypatch.setattr(client_env, "ENV_FILE", env_file)
     monkeypatch.setattr(
         client_env, "managed_path", lambda: tmp_path / "managed-settings.d" / "ai-logs.json"
@@ -82,6 +83,30 @@ def test_install_keeps_other_keys_and_is_idempotent(home, monkeypatch, capsys):
         "settings.json",
         "settings.json.ai-logs.bak",
     ]
+
+
+def test_values_for_the_receiver(home, monkeypatch):
+    run(monkeypatch, "install")
+    env = json.loads((home / ".claude" / "settings.json").read_text())["env"]
+    assert env["OTEL_EXPORTER_OTLP_ENDPOINT"] == ENDPOINT  # no trailing slash
+    assert env["OTEL_EXPORTER_OTLP_PROTOCOL"] == "http/json"
+    assert env["OTEL_EXPORTER_OTLP_HEADERS"] == f"Authorization=Bearer {TOKEN}"
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        ("SERVER_IP=192.0.2.1\nOTLP_AUTH_TOKEN=old\n", "old VM"),
+        (ENV.replace("https:", "http:"), "must be https"),
+        (ENV.replace("example/", "example/v1/logs"), "without a path"),
+    ],
+)
+def test_unusable_env_file_stops_before_writing(home, monkeypatch, content, message):
+    (home / ".env").write_text(content)
+    for action in ("install", "codex-install"):
+        with pytest.raises(SystemExit, match=message):
+            run(monkeypatch, action)
+    assert not (home / ".claude").exists() and not (home / ".codex").exists()
 
 
 def test_install_creates_private_file(home, monkeypatch):
@@ -189,8 +214,11 @@ def test_codex_round_trip(home, monkeypatch, capsys, newline):
     text = first.decode()
     assert text.startswith(original)
     assert text.count("\n") == text.count(newline)
-    exporter = tomllib.loads(text)["otel"]["exporter"]["otlp-http"]
-    assert exporter["endpoint"].endswith(":4318/v1/logs")
+    otel = tomllib.loads(text)["otel"]
+    exporter = otel["exporter"]["otlp-http"]
+    assert exporter["endpoint"] == f"{ENDPOINT}/v1/logs"
+    assert exporter["protocol"] == "json"
+    assert otel["tool_result"] == {"max_bytes": 0}
     run(monkeypatch, "codex-install")
     assert path.read_bytes() == first
     assert mode(path) == 0o600
@@ -205,7 +233,7 @@ def test_codex_token_rotation_keeps_the_rest(home, monkeypatch):
     run(monkeypatch, "codex-install")
     # Codex may add tables after ours.
     path.write_text(path.read_text() + '\n# later\n[tui]\ntheme = "t"\n')
-    (home / ".env").write_text(f"SERVER_IP={HOST}\nOTLP_AUTH_TOKEN=rotated\n")
+    (home / ".env").write_text(ENV.replace(TOKEN, "rotated"))
     run(monkeypatch, "codex-install")
     text = path.read_text()
     assert TOKEN not in text and "rotated" in text
@@ -229,10 +257,39 @@ def test_codex_other_otel_is_left_alone(home, monkeypatch, otel):
     assert path.read_text() == otel
 
 
-def test_codex_old_server_needs_purge(home, monkeypatch):
+VM_OTEL = """[otel]
+environment = "production"
+log_user_prompt = false
+
+[otel.exporter.otlp-http]
+endpoint = "https://192.0.2.1:4318/v1/logs"
+protocol = "binary"
+headers = { "Authorization" = "Bearer old" }
+"""
+
+
+def test_codex_vm_otel_is_replaced(home, monkeypatch):
+    path = write_codex(home, CODEX + "\n" + VM_OTEL)
+    run(monkeypatch, "codex-install")
+    assert path.read_text().startswith(CODEX) and "192.0.2.1" not in path.read_text()
+    path.write_text(CODEX + "\n" + VM_OTEL)
+    run(monkeypatch, "codex-purge")
+    assert path.read_text() == CODEX
+
+
+def test_codex_edited_vm_otel_is_left_alone(home, monkeypatch):
+    text = VM_OTEL.replace("log_user_prompt = false", "log_user_prompt = true")
+    path = write_codex(home, text)
+    for action in ("codex-install", "codex-purge"):
+        with pytest.raises(SystemExit):
+            run(monkeypatch, action)
+    assert path.read_text() == text
+
+
+def test_codex_other_endpoint_needs_purge(home, monkeypatch):
     path = write_codex(home, CODEX)
     run(monkeypatch, "codex-install")
-    (home / ".env").write_text(f"SERVER_IP=new.example\nOTLP_AUTH_TOKEN={TOKEN}\n")
+    (home / ".env").write_text(ENV.replace("ai-logs.example", "new.example"))
     with pytest.raises(SystemExit, match="different"):
         run(monkeypatch, "codex-install")
     run(monkeypatch, "codex-purge")
@@ -260,7 +317,7 @@ def test_wsl_scripts(home):
         assert TOKEN not in r.stdout + r.stderr
         return r
 
-    v = client_env.derive_vars({"SERVER_IP": HOST, "OTLP_AUTH_TOKEN": TOKEN})
+    v = client_env.derive_vars({"INGEST_ENDPOINT": ENDPOINT, "INGEST_TOKEN": TOKEN})
     path = home / ".claude" / "settings.json"
     assert bash(client_env._WSL_CHECK, None).returncode == 0
     assert bash(client_env._WSL_INSTALL, v).returncode == 0

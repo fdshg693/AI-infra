@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Manage the Claude Code / Codex CLI -> ai-logs OTLP client settings on this machine.
 
-Reads SERVER_IP / OTLP_AUTH_TOKEN from infra/ai-logs/.env. Subcommands:
+Reads INGEST_ENDPOINT / INGEST_TOKEN from infra/ai-logs/.env. Subcommands:
 
   emit          - print export/$env: statements for the CURRENT shell only.
                   A child process cannot mutate its parent shell's environment,
@@ -55,7 +55,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent  # infra/ai-logs
 ENV_FILE = ROOT / ".env"
 
-REQUIRED_KEYS = ("SERVER_IP", "OTLP_AUTH_TOKEN")
+REQUIRED_KEYS = ("INGEST_ENDPOINT", "INGEST_TOKEN")
 # Every key install writes; purge removes exactly these (and nothing else).
 MANAGED_KEYS = (
     "CLAUDE_CODE_ENABLE_TELEMETRY",
@@ -72,7 +72,7 @@ def load_env_file(path):
     if not path.is_file():
         sys.exit(
             f"error: {path} not found. Copy .env.example to .env and fill in "
-            f"{'/'.join(REQUIRED_KEYS)} (see `just ip` / `just show-secrets`)."
+            f"{'/'.join(REQUIRED_KEYS)} (see docs/client-setup.md)."
         )
     values = {}
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -83,22 +83,28 @@ def load_env_file(path):
         values[key.strip()] = value.strip()
     missing = [k for k in REQUIRED_KEYS if not values.get(k)]
     if missing:
-        sys.exit(f"error: {path} is missing values for: {', '.join(missing)}")
+        hint = ""
+        if values.get("SERVER_IP"):
+            hint = (
+                ". SERVER_IP / OTLP_AUTH_TOKEN are for the old VM and are no longer used: "
+                "copy the INGEST_* values from the .env of a device that already has them"
+            )
+        sys.exit(f"error: {path} is missing values for: {', '.join(missing)}{hint}")
+    # The Function URL ends with "/"; "<url>//v1/logs" would be a 404.
+    values["INGEST_ENDPOINT"] = values["INGEST_ENDPOINT"].rstrip("/")
+    if not re.fullmatch(r"https://[A-Za-z0-9.:-]+", values["INGEST_ENDPOINT"]):
+        sys.exit(f"error: INGEST_ENDPOINT in {path} must be https://<host>, without a path")
     return values
 
 
 def derive_vars(env):
-    server_ip = env["SERVER_IP"]
-    token = env["OTLP_AUTH_TOKEN"]
-    # OTLP/HTTP, not gRPC: the endpoint is an IP address with a Let's Encrypt IP certificate,
-    # and Claude Code's gRPC exporter (grpc-js) passes the IP as the TLS servername, which
-    # Node rejects (ERR_INVALID_ARG_VALUE). Node's https client sends no SNI for an IP and works.
+    # JSON, not protobuf or gRPC: the receiving Lambda accepts only application/json.
     v = {
         "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
         "OTEL_LOGS_EXPORTER": "otlp",
-        "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
-        "OTEL_EXPORTER_OTLP_ENDPOINT": f"https://{server_ip}:4318",
-        "OTEL_EXPORTER_OTLP_HEADERS": f"Authorization=Bearer {token}",
+        "OTEL_EXPORTER_OTLP_PROTOCOL": "http/json",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": env["INGEST_ENDPOINT"],
+        "OTEL_EXPORTER_OTLP_HEADERS": f"Authorization=Bearer {env['INGEST_TOKEN']}",
     }
     assert tuple(v) == MANAGED_KEYS
     return v
@@ -438,30 +444,49 @@ def codex_config_path():
 
 def codex_block(env):
     # Unlike Claude Code, Codex does not append the per-signal path to the endpoint.
-    endpoint = json.dumps(f"https://{env['SERVER_IP']}:4318/v1/logs")
-    auth = json.dumps(f"Bearer {env['OTLP_AUTH_TOKEN']}")
+    endpoint = json.dumps(f"{env['INGEST_ENDPOINT']}/v1/logs")
+    auth = json.dumps(f"Bearer {env['INGEST_TOKEN']}")
+    # max_bytes = 0 drops the output of the commands Codex runs; their arguments are still sent.
     return f"""[otel]
 environment = "production"
 log_user_prompt = false
 
+[otel.tool_result]
+max_bytes = 0
+
 [otel.exporter.otlp-http]
 endpoint = {endpoint}
-protocol = "binary"
+protocol = "json"
 headers = {{ "Authorization" = {auth} }}
 """
 
 
-def _ours(otel, server_ip=None):
-    """Whether `otel` is what codex_block writes, for any token (and any server if None)."""
+def _vm_otel(endpoint, auth):
+    """The [otel] that older versions of this script wrote for the VM."""
+    exporter = {"endpoint": endpoint, "protocol": "binary", "headers": {"Authorization": auth}}
+    return {
+        "environment": "production",
+        "log_user_prompt": False,
+        "exporter": {"otlp-http": exporter},
+    }
+
+
+def _ours(otel, endpoint=None):
+    """Whether this script wrote `otel`, for any token.
+
+    With `endpoint`, the current form must point there; the VM form always counts.
+    """
     try:
         exporter = otel["exporter"]["otlp-http"]
-        found = re.fullmatch(r"https://([^/:]+):4318/v1/logs", exporter["endpoint"])
-        token = exporter["headers"]["Authorization"].removeprefix("Bearer ")
+        url, auth = exporter["endpoint"], exporter["headers"]["Authorization"]
+        if re.fullmatch(r"https://[^/:]+:4318/v1/logs", url) and otel == _vm_otel(url, auth):
+            return True
+        base, token = url.removesuffix("/v1/logs"), auth.removeprefix("Bearer ")
     except (KeyError, TypeError, AttributeError):
         return False
-    if not found or (server_ip and found[1] != server_ip):
+    if endpoint and base != endpoint:
         return False
-    same = codex_block({"SERVER_IP": found[1], "OTLP_AUTH_TOKEN": token})
+    same = codex_block({"INGEST_ENDPOINT": base, "INGEST_TOKEN": token})
     return otel == tomllib.loads(same)["otel"]
 
 
@@ -520,10 +545,10 @@ def cmd_codex_install(args):
     if data.get("otel") == otel:
         print(f"[codex] already up to date: {path}")
         return
-    if "otel" in data and not _ours(data["otel"], env["SERVER_IP"]):
+    if "otel" in data and not _ours(data["otel"], env["INGEST_ENDPOINT"]):
         sys.exit(
             f"error: {path} already has a different [otel]; nothing was changed. "
-            "Remove it first (`just codex-purge` if it points to an old ai-logs server)"
+            "Remove it first (`just codex-purge` if this script wrote it for another endpoint)"
         )
     base = _without_otel(text) if "otel" in data else text
     if base and not base.endswith("\n"):

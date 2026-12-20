@@ -88,10 +88,16 @@ infra/ai-logs/
 │   ├── main.tf
 │   ├── outputs.tf
 │   ├── terraform.tfvars.example   # 実際の値は terraform.tfvars（gitignore対象）
-│   └── archive/               # Azure Blob アーカイブ（RG・ストレージアカウント・コンテナ）の IaC。state は VM と別
-│       ├── provider.tf / variables.tf / main.tf / outputs.tf
-│       └── terraform.tfvars.example   # subscription_id・storage_account_name（実体は gitignore）
+│   ├── archive/               # Azure Blob アーカイブ（RG・ストレージアカウント・コンテナ）の IaC。state は VM と別
+│   │   ├── provider.tf / variables.tf / main.tf / outputs.tf
+│   │   └── terraform.tfvars.example   # subscription_id・storage_account_name（実体は gitignore）
+│   └── ingest/                # AWS の受け口（受信 Lambda・S3・予算）の IaC。state は共有 state バケット
+├── lambda/
+│   ├── handler.py             # 受信 Lambda（OTLP の JSON を確かめて S3 に保存する）
+│   └── stopper.py             # 停止用 Lambda（予算を超えたら受信 Lambda を止める）
 ├── scripts/
+│   ├── manage.py              # AWS の受け口の plan・apply・トークン発行・動作確認（justfile の ingest-*）
+│   ├── logs.py                # S3 のログの検索・閲覧（justfile の logs-s3・search・pull・list）
 │   ├── client_env.py          # Claude Code・Codex CLI の送信設定を端末に入れるスクリプト（justfileから呼ばれる）
 │   └── archive_azure.sh       # archive-env の実体（Terraform の output の接続文字列を VM とローカルの .env へ書く。VM にはコピーしない）
 ├── justfile                   # Terraform・VMセットアップ・デプロイ・動作確認のレシピ集
@@ -128,9 +134,72 @@ Loki + Grafana + OTel Collector を 1コア/1GB の VM で同時稼働させる�
 - 証明書は Let's Encrypt の IP アドレス証明書（`shortlived` プロファイル、有効 160 時間）。公的 CA なのでクライアント側に CA の設定は要らない（Windows・WSL の Claude Code で確認済み）。Caddy が期限前に自動更新し、VM が長く止まっていても起動時に取り直す。80 番を閉じると更新できなくなる
 - gRPC（4317）は公開していない。Claude Code の gRPC エクスポータ（grpc-js）は接続先の IP をそのまま TLS の servername に渡し、Node が `ERR_INVALID_ARG_VALUE` で拒否するため、IP 証明書では使えない。Claude Code は OTLP/HTTP（`http/protobuf`）で送る
 
+## AWS の受け口（VM の後継）
+
+VM を置き換える受け口。`just env-install`・`just codex-install` はここを送信先に書く。VM は、まだ切り替えていない端末のために動かしている。
+
+```text
+OTLP/HTTP（JSON）+ Bearer ─▶ Lambda Function URL ─▶ 受信 Lambda ─▶ S3  otlp/yyyy/mm/dd/<本文の sha256>.json.gz
+                                                      ▲ 予約同時実行を 0 にする
+      AWS Budgets（月 1 USD の実績超過）─▶ SNS ─▶ 停止用 Lambda
+```
+
+受け付けるのは、圧縮していない `application/json` の `POST /v1/logs`（2 MB まで）だけ。本文は加工せずに保存し、同じ本文の再送は増えない。応答は [`lambda/handler.py`](lambda/handler.py) の冒頭にまとめてある。
+
+### 作成・変更
+
+AWS の認証情報が要る。タグと state は共通規約に従う（[infra/AGENTS.md](../AGENTS.md#aws-の共通規約)）。
+
+```sh
+cp terraform/ingest/terraform.tfvars.example terraform/ingest/terraform.tfvars  # budget_email を埋める
+just ingest-token    # 最初の 1 回と、トークンを替えるとき
+just ingest-plan     # 差分を表示し、temp/ingest.tfplan に保存する
+just ingest-apply    # 保存した plan だけを適用し、URL を .env の INGEST_ENDPOINT に書く
+just verify-ingest   # 合成データを送り、200・401・404 と S3 のオブジェクトを確かめる
+```
+
+- 別の端末で変えるときは、先に `terraform.tfvars` を写す。`token_sha256s` が欠けたまま apply すると、そのトークンの端末がすべて 401 になる。
+- `ingest-token` は今のトークンを残して足すので、新旧の両方が通る。全端末を替えたら、`terraform.tfvars` から古い行を消して apply する。
+- 受信 Lambda・Function URL・バケットには `prevent_destroy` を付けてある。作り直すと URL が変わり、全端末の設定がやり直しになる。
+
+### ログを読む
+
+AWS の認証情報が要る。バケット名は Terraform の output から取り、初期化していない端末では `.env` の `LOGS_BUCKET` を使う。
+
+```sh
+just logs-s3 15m 200 claude-code                                    # 直近のログ（端末の時刻で表示）
+just search --jst --date 2026-12-19 --grep 'api_request|tool_result'
+just search --from 2026-12-01 --json --label event_name=api_request | jq -r .labels.model
+just pull --from 2026-12-01                                         # temp/logs/jsonl/<UTC 日付>.jsonl に書く
+just list                                                           # 日付ごとのサイズとリクエスト数
+```
+
+- 範囲と絞り込みの引数は [`archive-search`](#アーカイブの検索ダウンロード) と同じ。違いは、本文が空のイベント（Codex のほとんど）ではイベント名を表示し、`--grep` もイベント名を見ること。
+- `otlp/` の日付は受信日なので、前後 1 日分も読んでイベントの時刻で絞る。受信日と 2 日以上ずれたイベントは表示されず、警告が出る。
+- 読めない部分は飛ばし、件数を最後に警告する。
+- ダウンロードしたものは `temp/logs/` に残り、2 回目からは新しい分だけを取る。
+
+集計は、`just pull` した JSONL を [DuckDB](https://duckdb.org/) で読む。例はモデル別の費用:
+
+```sql
+SELECT labels->>'model' AS model, count(*) AS requests, round(sum((labels->>'cost_usd')::DOUBLE), 2) AS usd
+FROM read_json('temp/logs/jsonl/*.jsonl', columns={ts: 'TIMESTAMPTZ', labels: 'JSON', line: 'VARCHAR'})
+WHERE labels->>'event_name' = 'api_request'
+GROUP BY ALL ORDER BY usd DESC;
+```
+
+### 費用と悪用への備え
+
+常時稼働のリソースは無く、通常の利用（月約 1.4 万リクエスト）なら月約 0.07 USD。
+
+- **同時実行は 5（最大 50 リクエスト/秒）** — 超えた分は 429 になる。Claude Code は再送するが、Codex は再送しないので、その分のログは失われる。
+- **月の実績が 1 USD を超えると自動で止まる** — 予算の反映は 1 日最大 3 回なので、止まるまで 1 日程度かかりうる。止まっている間のログは失われる。
+- **再開は `just ingest-plan` → `just ingest-apply`** — 通知は月 1 回だけなので、月の途中で再開すると、その月はもう自動では止まらない。
+- **トークンが漏れたら**、`terraform.tfvars` からその sha256 を消して apply し、`otlp/` の不審なオブジェクトを消す。止まるまでの最悪値は 1 日約 20 USD・約 8.6 TB の書き込み。トークンで読み出しと削除はできない。
+
 ## 端末側の設定
 
-**端末ごとに要る。** Claude Code を使うすべての端末と、Codex CLI を使う端末で行う。無いとエラーも出ずに、その端末のログだけが届かない。要るのは `.env` の 2 つの値（送信先とトークン）だけで、Terraform の状態や SSH 鍵は要らない。
+**端末ごとに要る。** Claude Code を使うすべての端末と、Codex CLI を使う端末で行う。無いとエラーも出ずに、その端末のログだけが届かない。要るのは `.env` の 2 つの値（`INGEST_ENDPOINT`・`INGEST_TOKEN`）だけで、Terraform の状態や AWS の認証情報は要らない。
 
 手順は [docs/client-setup.md](docs/client-setup.md)。設定の中身は次節。
 
@@ -138,8 +207,8 @@ Loki + Grafana + OTel Collector を 1コア/1GB の VM で同時稼働させる�
 
 ### Claude Code
 
-- 送信先は `https://<VMのIP>:4318`、プロトコルは OTLP/HTTP（`http/protobuf`）。gRPC は IP 証明書の TLS で失敗するので使わない（上記「セキュリティ・アクセス制御」）
-- 変数は `infra/ai-logs/.env`（`SERVER_IP` / `OTLP_AUTH_TOKEN`）から [`scripts/client_env.py`](scripts/client_env.py) が作り、`just env-install` で `~/.claude/settings.json` の `env` に入れる（Windows では WSL の中にも入れる）。`settings.json` を同期している端末では、Claude Code の管理者設定に入れる（`just env-install managed`）。CLI と VS Code 拡張で共有され、起動のされ方に関係なく効くため、Windows のユーザー環境変数や `claudeCode.environmentVariables` は使わない
+- 送信先は [AWS の受け口](#aws-の受け口vm-の後継)、プロトコルは OTLP/HTTP の JSON（`http/json`）
+- 変数は `infra/ai-logs/.env`（`INGEST_ENDPOINT` / `INGEST_TOKEN`）から [`scripts/client_env.py`](scripts/client_env.py) が作り、`just env-install` で `~/.claude/settings.json` の `env` に入れる（Windows では WSL の中にも入れる）。`settings.json` を同期している端末では、Claude Code の管理者設定に入れる（`just env-install managed`）。CLI と VS Code 拡張で共有され、起動のされ方に関係なく効くため、Windows のユーザー環境変数や `claudeCode.environmentVariables` は使わない
 - 手順・VS Code と WSL の確認・動作確認・トラブルシュートは [docs/client-setup.md](docs/client-setup.md)
 - 何が送られ、Loki に何が残るか（イベント・属性・本文の伏せられ方・LogQL の例）は [docs/telemetry-data.md](docs/telemetry-data.md)。Loki でインデックス化されるラベルは `service_name`（`claude-code`）だけで、ほかの属性は structured metadata
 
@@ -152,14 +221,18 @@ Loki + Grafana + OTel Collector を 1コア/1GB の VM で同時稼働させる�
 environment = "production"
 log_user_prompt = false
 
+[otel.tool_result]
+max_bytes = 0
+
 [otel.exporter.otlp-http]
-endpoint = "https://<VMのIP>:4318/v1/logs"
-protocol = "binary"
-headers = { "Authorization" = "Bearer <OTLP_AUTH_TOKENの値>" }
+endpoint = "<INGEST_ENDPOINTの値>/v1/logs"
+protocol = "json"
+headers = { "Authorization" = "Bearer <INGEST_TOKENの値>" }
 ```
 
-- **`endpoint` には信号別のパス（ログなら `/v1/logs`）まで明示すること**。Codex CLI 0.143.0で検証したところ、ベースURLのみ（例: `https://<VMのIP>:4318`）だとログエクスポーターがパスを自動付与せず、Collector側で404になり送信に失敗した
-- この形の設定で、Codex CLI 0.166.0 がログを `/v1/logs` へ Bearer Token 付きで送ることを、手元の平文の受け口で確かめた（2026-12-19）。TLS 化後の本基盤への送信はまだ確かめていない
+- **`endpoint` には信号別のパス（ログなら `/v1/logs`）まで明示すること**。Codex CLI 0.143.0で検証したところ、ベースURLのみだとログエクスポーターがパスを自動付与せず、404になり送信に失敗した
+- `max_bytes = 0` は、コマンドの出力を送らないための設定。引数は残る（[docs/telemetry-data.md](docs/telemetry-data.md#codex-の場合)）
+- この設定で、codex-cli 0.179.0 のログが S3 に届き、出力の本文が載らないことを確かめた（2026-12-20、macOS）
 - `otel.exporter.<id>.headers`（`map<string,string>`）でカスタムヘッダーを指定できる。キー名は任意なので `Authorization` に `Bearer <token>` を指定すればBearer Token認証に対応できる
 - 0.143.0時点でOTLPメトリクスのエクスポート自体は成功する（`HttpMetricsClient.ExportSucceeded`）が、本基盤のCollector設定は `logs` パイプラインのみのため、メトリクスは受信されても破棄される
 - Loki に取り込まれた際の `service_name` ラベル値は `codex_exec`（`codex exec` サブコマンドで検証したため。対話モードでの値は未検証）
@@ -196,13 +269,13 @@ headers = { "Authorization" = "Bearer <OTLP_AUTH_TOKENの値>" }
 | `just verify-otlp-auth`                            | OTLPエンドポイント（`https://<IP>:4318`）のトークン必須化を確認（401期待。証明書の検証込み）                                                                                                                                                                         |
 | `just verify-tls`                                  | 4318 の証明書（発行者・期限・SAN の IP）を表示し、4317 が閉じていること・平文 HTTP が Collector に届かない（Caddy の 400）ことを確認                                                                                                                                 |
 | `just verify-pipeline`                             | 合成ログを `https://<IP>:4318/v1/logs` に送り Loki まで届くかを確認（AI CLI を使わない）                                                                                                                                                                             |
-| `just verify-client`                               | 実際の `claude -p` を一時 `--settings` ファイル付きで実行し、送信できたかを debug ログと Loki で確認                                                                                                                                                                 |
+| `just verify-client`                               | 実際の `claude -p` を一時 `--settings` ファイル付きで実行し、そのセッションのログが S3 に届いたかを確認                                                                                                                                                              |
 | `just verify-grafana-private`                      | Grafanaが外部非公開であることを確認                                                                                                                                                                                                                                  |
 | `just env-emit [bash\|pwsh]`                       | Claude Code用OTLP環境変数をCURRENTシェル向けに出力（一時追加、evalして使う）                                                                                                                                                                                         |
 | `just env-install [target] [distro]`               | 上記を `~/.claude/settings.json` の `env` にマージ（永続追加）。既定は Windows なら Windows と WSL、ほかは実行した OS。`managed` で Claude Code の管理者設定に入れる                                                                                                 |
 | `just env-purge [target] [distro]`                 | 上記のキーを削除（target は `env-install` と同じ。旧方式の Windows ユーザー環境変数も消す）                                                                                                                                                                          |
 | `just codex-install` / `just codex-purge`          | 実行した OS の `~/.codex/config.toml` に `[otel]` を足す / 消す                                                                                                                                                                                                      |
-| `just test`                                        | `client_env.py` のユニットテスト（一時的なホームを使い、送信しない）                                                                                                                                                                                                 |
+| `just test`                                        | ユニットテスト（一時的なホームと偽の AWS を使い、送信しない）                                                                                                                                                                                                        |
 
 ### 初期構築・再デプロイの流れ
 
@@ -213,7 +286,7 @@ headers = { "Authorization" = "Bearer <OTLP_AUTH_TOKENの値>" }
 5. `just provision` でDocker導入 → `just vm-env` で `.env`（`OTLP_AUTH_TOKEN` / `GRAFANA_ADMIN_PASSWORD`）を生成 → `just deploy` で `docker/` を配置・起動
 6. `just verify-tls` / `just verify-otlp-auth` / `just verify-grafana-private` / `just stats` で動作確認（初回の証明書取得は数秒。試行を繰り返すときは VM の `.env` に `ACME_CA=https://acme-staging-v02.api.letsencrypt.org/directory` を入れて staging で試し、通ったら消して `docker compose up -d caddy`。volume `caddy-data` は消さない）
 7. `just tunnel` を張った状態で `just show-secrets` を確認しつつ <http://localhost:3000> にログイン
-8. ローカル開発マシン側: [docs/client-setup.md](docs/client-setup.md) の手順で `.env` を用意して `just env-install`（Claude Code）と `just codex-install`（Codex CLI）
+8. ローカル開発マシン側: [docs/client-setup.md](docs/client-setup.md) の手順で `.env` を用意して `just env-install`（Claude Code。送信先は AWS の受け口）と `just codex-install`（Codex CLI）
 9. アーカイブ: `terraform/archive/terraform.tfvars` を作る → `just archive-tf-init` → `just archive-tf-apply` → `just archive-env` → `just deploy` → `just archive-backfill` → `just archive-list`（詳細は上記「アーカイブの使い方」）
 
 `docker/` の内容を更新した場合は `just deploy` を再実行するだけでよい（ローカルの `docker/.env` は転送せず、VM 上の `/opt/ai-logs/.env` は上書きしない）。ただし `loki-config.yaml` / `Caddyfile` のような bind mount された設定ファイルだけの変更では Compose がコンテナを再作成しないため、`docker compose restart loki`（または `caddy`）を別途実行する。`archive-exporter` は Dockerfile があるので、スクリプトや依存を変えたあとの `deploy` はイメージをビルドし直す。
@@ -285,7 +358,7 @@ just archive-pull --all                                             # 全日付�
 - Claude Codeの `OTEL_*` 環境変数は、Bashツール・hook・MCPサーバーなど子プロセスには伝播しない（CLI本体のイベントのみ計装対象）
 - Codex CLIの `endpoint` は信号別パス（`/v1/logs`）まで明示しないと404になる（上記「Codex CLI」参照）
 - 1コア/1GBプランでは `dnf install` の依存解決だけでOOM Killed（exit 137）になることがあるため、`just provision` は先にswapfile（1GB）を作成してから `dnf` を実行する
-- Claude Code の OTLP は gRPC だと IP 証明書の TLS で失敗する（`14 UNAVAILABLE ... ERR_INVALID_ARG_VALUE: The property 'options.servername' ...`）。`http/protobuf` で 4318 に送る（上記「セキュリティ・アクセス制御」）
+- Claude Code の OTLP は gRPC だと IP 証明書の TLS で失敗する（`14 UNAVAILABLE ... ERR_INVALID_ARG_VALUE: The property 'options.servername' ...`）。今の受け口には `http/json` で送る
 - Caddy の `default_sni` は外せない。IP 宛ての接続は SNI を送らず、コンテナ内のローカルアドレスは compose ネットワークの IP なので、無いと証明書が見つからず TLS ハンドシェイクが失敗する
 - `~/.claude/settings.json` の `env` はプロセスの環境変数より優先される。単発で別の送信先を試すときは、環境変数ではなく `claude --settings <一時ファイル>` で渡す（`verify_client.sh` がそうしている）
 - PowerShell で `[Environment]::SetEnvironmentVariable(name, $null, "User")` を呼ぶと `$null` が空文字になり、変数は消えずに空値で残る。消すときは `[NullString]::Value` を渡す（`client_env.py` の旧方式ユーザー環境変数の削除）

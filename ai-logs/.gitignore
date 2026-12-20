@@ -16,5 +16,11 @@ terraform/archive/*.tfstate
 terraform/archive/*.tfstate.backup
 terraform/archive/generated.tf
 terraform/archive/*.tfplan
+# terraform/ingest/backend/prod.hcl is committed on purpose: it holds no bucket name or account ID.
+terraform/ingest/*.tfvars
+terraform/ingest/.terraform/
+terraform/ingest/*.tfstate
+terraform/ingest/*.tfstate.*
+terraform/ingest/*.tfplan
 
 .terraform/

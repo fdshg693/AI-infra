@@ -5,12 +5,13 @@ from __future__ import annotations
 import heapq
 import random
 import time
+from collections.abc import Iterable
 from itertools import islice
 
 import devices
 import states
 import store
-from errors import ApiError, invalid
+from errors import ApiError, busy, invalid
 from states import Actor
 
 PREVIEW_CHARS = 500
@@ -24,6 +25,7 @@ _SUMMARY = (
     "title",
     "preview",
     "target",
+    "not_before",
     "sender",
     "status",
     "claimer",
@@ -34,6 +36,7 @@ _SUMMARY = (
     "closed_at",
     "expires_at",
 )
+_MESSAGE = ("id", "kind", "author", "target", "not_before", "body", "created_at")
 
 
 def _view(request: dict, *, body: bool = False) -> dict:
@@ -55,7 +58,14 @@ def _require(request_id: str) -> dict:
     return request
 
 
-def create(actor: Actor, request_id: str, title: str, body: str, target: dict) -> dict:
+def create(
+    actor: Actor,
+    request_id: str,
+    title: str,
+    body: str,
+    target: dict,
+    not_before: str | None = None,
+) -> dict:
     if "device" in target:
         devices.require_active(target["device"])
     now = store.timestamp()
@@ -65,6 +75,7 @@ def create(actor: Actor, request_id: str, title: str, body: str, target: dict) -
         "body": body,
         "preview": body[:PREVIEW_CHARS],
         "target": target,
+        "not_before": not_before,
         "sender": actor.party(),
         "status": states.OPEN,
         "version": 1,
@@ -89,10 +100,7 @@ def detail(request_id: str) -> dict:
     messages.sort(key=lambda message: (message["created_at"], message["id"]))
     return {
         "request": _view(meta, body=True),
-        "messages": [
-            {key: message.get(key) for key in ("id", "kind", "author", "body", "created_at")}
-            for message in messages
-        ],
+        "messages": [{key: message.get(key) for key in _MESSAGE} for message in messages],
     }
 
 
@@ -119,8 +127,13 @@ def listing(
     )
     found = list(islice(filter(wanted, merged), limit + 1))
     page = [_view(request) for request in found[:limit]]
+    # The index does not have this one.
+    stored = store.get_requests([request["id"] for request in page])
+    for request in page:
+        request["not_before"] = stored.get(request["id"], {}).get("not_before")
     if actor.device is None and page:
-        unread = {entry["request_id"] for entry in store.unread_in("web")}
+        notices = store.notices(human=True, now=store.timestamp())
+        unread = {notice["request_id"] for notice in notices}
         for request in page:
             request["unread"] = request["id"] in unread
     return {
@@ -132,58 +145,91 @@ def listing(
 def inbox(actor: Actor) -> dict:
     """What a starting session should know, newest first. ``*_total`` counts what was cut."""
 
-    session = actor.session
-    waiting = [
-        _view(request)
-        for request in store.by_status(states.OPEN)
-        if states.matches(request["target"], actor.device, session)
-    ]
-    claimed = [
-        _view(request)
-        for request in store.by_status(states.CLAIMED)
-        if request["claimer"]["device"] == actor.device
-        and states.for_session(request["claimer"]["repo"], session)
-    ]
-    entries: dict[str, list[dict]] = {}
-    for entry in store.unread_in(f"device#{actor.device}"):
-        if states.unread_is_for(entry, session):
-            entries.setdefault(entry["request_id"], []).append(entry)
-    requests = store.get_requests(list(entries))
-    replies = []
-    for request_id, request in requests.items():
-        # The same message can be kept for two repositories of this session.
-        messages = {entry["message_id"]: entry for entry in entries[request_id]}
-        replies.append(
-            {
-                "request": _view(request),
-                "messages": [
-                    {
-                        "id": message_id,
-                        **{key: entry.get(key) for key in ("kind", "author", "created_at")},
-                        "preview": entry.get("preview", ""),
-                    }
-                    for message_id, entry in messages.items()
-                ],
-            }
+    device, session, now = actor.device, actor.session, store.timestamp()
+
+    def is_waiting(request: dict) -> bool:
+        return request["status"] == states.OPEN and states.matches(
+            request["target"], device, session
         )
-    replies.sort(key=lambda reply: reply["messages"][-1]["created_at"], reverse=True)
+
+    def is_mine(request: dict) -> bool:
+        return (
+            request["status"] == states.CLAIMED
+            and request["claimer"]["device"] == device
+            and states.for_session(request["claimer"]["repo"], session)
+        )
+
+    def told_at(request: dict, notice: dict | None = None) -> str:
+        times = [request["updated_at"], notice["from"] if notice else ""]
+        if request["status"] == states.OPEN:
+            times.append(request.get("not_before") or "")
+        return max(times)
+
+    open_ids = [item["id"] for item in filter(is_waiting, store.by_status(states.OPEN))]
+    claimed_ids = [item["id"] for item in filter(is_mine, store.by_status(states.CLAIMED))]
+    notices = {
+        notice["request_id"]: notice
+        for notice in store.notices(human=False, now=now)
+        if states.is_told(notice, device, session)
+    }
+    # The index lacks ``not_before`` and may lag behind, so everything is judged again.
+    stored = store.get_requests([*open_ids, *claimed_ids, *notices])
+
+    def current(ids: Iterable[str]) -> list[dict]:
+        return [
+            stored[request_id]
+            for request_id in dict.fromkeys(ids)
+            if request_id in stored and not states.is_held(stored[request_id], now)
+        ]
+
+    waiting = sorted(filter(is_waiting, current(open_ids)), key=told_at, reverse=True)
+    claimed = filter(is_mine, current(claimed_ids))
+    replied = sorted(
+        current(notices),
+        key=lambda request: told_at(request, notices[request["id"]]),
+        reverse=True,
+    )
+    found = {
+        "open": [_view(request) for request in waiting],
+        "claimed": [_view(request) for request in claimed],
+        "replies": [
+            {"request": _view(request), "messages": [_notice_view(notices[request["id"]])]}
+            for request in replied
+        ],
+    }
     result = {}
-    for name, found in (("open", waiting), ("claimed", claimed), ("replies", replies)):
-        result[name] = found[:MAX_INBOX]
-        result[f"{name}_total"] = len(found)
+    for name, items in found.items():
+        result[name] = items[:MAX_INBOX]
+        result[f"{name}_total"] = len(items)
     return result
+
+
+def _notice_view(notice: dict) -> dict:
+    return {
+        "id": notice["message_id"],
+        **{key: notice.get(key) for key in ("kind", "author", "target", "created_at")},
+        "not_before": notice["from"] if notice["from"] > notice["created_at"] else None,
+        "preview": notice.get("preview", ""),
+    }
 
 
 def _pause(attempt: int) -> None:
     time.sleep(random.uniform(0, 0.02 * 2**attempt))
 
 
-def _busy() -> ApiError:
-    return ApiError(503, "busy", "too many simultaneous changes; try again")
+def write(
+    actor: Actor,
+    request_id: str,
+    action: str,
+    message_id: str,
+    body: str,
+    target: dict | None = None,
+    not_before: str | None = None,
+) -> dict:
+    """A reply or a state change, with its message. Resending the same ID is harmless.
 
-
-def write(actor: Actor, request_id: str, action: str, message_id: str, body: str) -> dict:
-    """A reply or a state change, with its message. Resending the same ID is harmless."""
+    Without a ``target``, ``states.default_target`` decides who is told.
+    """
 
     kind = states.REPLY if action == states.REPLY else states.ACTIONS[action][1]
     for attempt in range(MAX_ATTEMPTS):
@@ -198,6 +244,8 @@ def write(actor: Actor, request_id: str, action: str, message_id: str, body: str
                 store.sync_expiry(request_id)
             return {"request": _view(request)}
 
+        if target and "device" in target:
+            devices.require_active(target["device"])
         now = store.timestamp()
         if action == states.REPLY:
             if request["message_count"] >= MAX_REPLIES:
@@ -205,49 +253,65 @@ def write(actor: Actor, request_id: str, action: str, message_id: str, body: str
             changed = dict(request)
         else:
             states.check(request, action, actor)
-            changed = states.after(request, action, actor, message_id, now)
+            changed = states.after(request, action, actor, message_id, now, target, not_before)
             changed["expires_at"] = (
                 int(time.time()) + RETENTION_SECONDS if changed["closed_at"] else None
             )
         changed["updated_at"] = now
         changed["message_count"] = request["message_count"] + 1
+        # Back to open: it is told as a waiting request, not as a reply.
+        reopened = action != states.REPLY and changed["status"] == states.OPEN
+        to, starts, exclude_branch = target, not_before, None
+        if action == "claim":
+            to = None
+        elif reopened:
+            to, starts = changed["target"], changed.get("not_before")
+        elif target is None:
+            to, exclude_branch = states.default_target(request, action, actor)
         message = {
             "id": message_id,
             "kind": kind,
             "author": actor.party(),
+            "target": to,
+            "not_before": starts,
             "body": body,
             "created_at": now,
             "expires_at": changed.get("expires_at"),
         }
-        unread = tuple(
-            entry
-            | {
+        if action == "claim":
+            # The question asked just before the claim stays unread.
+            notice = store.KEEP
+        elif reopened or to is None:
+            notice = None
+        else:
+            notice = {
                 "request_id": request_id,
                 "message_id": message_id,
                 "kind": kind,
                 "author": message["author"],
+                "target": to,
+                "exclude_branch": exclude_branch,
+                "from": max(now, starts or ""),
                 "preview": body[:PREVIEW_CHARS],
                 "created_at": now,
                 "expires_at": message["expires_at"],
             }
-            for entry in states.recipients(request, action, actor)
-        )
         try:
-            store.commit(request, changed, message, unread)
+            store.commit(request, changed, message, notice)
         except store.Conflict:
             _pause(attempt)
             continue
         if changed.get("expires_at") != request.get("expires_at"):
             store.sync_expiry(request_id)
         return {"request": _view(changed)}
-    raise _busy()
+    raise busy()
 
 
 def edit(request_id: str, version: int, changes: dict) -> dict:
-    """Change the title, body or target of an open request (web UI only)."""
+    """Change the title, body, target or time of an open request (web UI only)."""
 
     if not changes:
-        raise invalid("nothing to change: give title, body or target")
+        raise invalid("nothing to change: give title, body, target or not_before")
     if "device" in changes.get("target", {}):
         devices.require_active(changes["target"]["device"])
     for attempt in range(MAX_ATTEMPTS):
@@ -272,24 +336,27 @@ def edit(request_id: str, version: int, changes: dict) -> dict:
             _pause(attempt)
             continue
         return {"request": _view(changed, body=True)}
-    raise _busy()
+    raise busy()
 
 
 def mark_read(actor: Actor, request_id: str, message_ids: list[str]) -> dict:
-    """Drop the unread entries of these messages that this session (or the UI) was shown."""
+    """Drop the notice if it is one of these messages and was due for this session (or the UI).
 
-    place = "web" if actor.device is None else f"device#{actor.device}"
-    wanted = set(message_ids)
-    read = [
-        item
-        for item in store.partition(request_id)
-        if item["sk"].startswith("unread#")
-        and item["inbox"] == place
-        and item["message_id"] in wanted
-        and (actor.device is None or states.unread_is_for(item, actor.session))
-    ]
-    store.delete_items(read)
-    return {"read": len(read)}
+    Looking at a request ahead of its time must not swallow the notice.
+    """
+
+    items = {item["sk"]: item for item in store.partition(request_id)}
+    request, notice = items.get("meta"), items.get("notice")
+    if request is None or notice is None or notice["message_id"] not in message_ids:
+        return {"read": 0}
+    now = store.timestamp()
+    if actor.device is None:
+        told = states.for_human(notice["target"])
+    else:
+        told = states.is_told(notice, actor.device, actor.session)
+        told = told and not states.is_held(request, now)
+    read = told and notice["from"] <= now and store.delete_notice(notice)
+    return {"read": int(read)}
 
 
 def delete(request_id: str) -> dict:

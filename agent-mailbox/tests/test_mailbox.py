@@ -3,6 +3,7 @@ import json
 import mailbox
 import pytest
 import store
+from botocore.exceptions import ClientError
 from helpers import AI, TOOLS, new_id
 
 
@@ -20,6 +21,21 @@ def web_send(api, **fields):
     status, payload = api.ui("POST", "/requests", body)
     assert status == 200, payload
     return payload["request"]["id"]
+
+
+def ui_act(api, request_id, action, **fields):
+    body = {"message_id": new_id(), "body": "x"} | fields
+    status, payload = api.ui("POST", f"/requests/{request_id}/{action}", body)
+    assert status == 200, payload
+    return payload["request"]
+
+
+def ui_read(api, request_id, *message_ids):
+    return api.ui("POST", f"/requests/{request_id}/read", {"message_ids": message_ids})[1]["read"]
+
+
+def last_message(api, request_id):
+    return api.ui("GET", f"/requests/{request_id}")[1]["messages"][-1]
 
 
 # --- targets ----------------------------------------------------------------------------
@@ -52,7 +68,7 @@ def test_submodule_request_reaches_the_umbrella(api):
     claimer = umbrella.act(request_id, "claim")[1]["request"]["claimer"]
     assert claimer["repo"] == "github.com/fdshg693/ai-tools"
     # Follow-ups reach both, and moving into the submodule does not block the report.
-    api.ui("POST", f"/requests/{request_id}/messages", {"message_id": new_id(), "body": "?"})
+    api.device("wsl").act(request_id, "messages")
     assert umbrella.reply_kinds() == inside.reply_kinds() == ["reply"]
     assert inside.act(request_id, "done")[0] == 200
 
@@ -186,7 +202,7 @@ def test_resends_do_not_duplicate(api):
             assert wsl.act(request["id"], action, message_id=message_id)[0] == 200
         assert mac.act(request["id"], "messages", message_id=message_id)[0] == 409
     assert kinds(api, request["id"]) == ["claimed", "reply", "done"]
-    assert mac.reply_kinds() == ["reply", "done"]
+    assert mac.reply_kinds() == ["done"]
 
 
 def test_reply_between_read_and_write_is_kept(api, monkeypatch):
@@ -236,8 +252,10 @@ def test_thread_between_two_devices(api):
     assert wsl.inbox()["replies"][0]["messages"][0]["preview"] == "answer"
     wsl.act(request_id, "done")
     mac.act(request_id, "reopen", "one more")
-    assert mac.reply_kinds() == ["reply", "done"]
-    assert wsl.reply_kinds() == ["reply", "reopened"]
+    # Only the last message is unread, and only for the one it is addressed to.
+    assert (mac.reply_kinds(), wsl.reply_kinds()) == ([], ["reopened"])
+    wsl.act(request_id, "done")
+    assert (mac.reply_kinds(), wsl.reply_kinds()) == (["done"], [])
     # Only the sender's repository is told.
     assert api.device("mac", origin=TOOLS).reply_kinds() == []
     assert web_unread(api, request_id) is False
@@ -254,11 +272,10 @@ def test_human_request(api):
     ids = [m["id"] for m in api.ui("GET", f"/requests/{request_id}")[1]["messages"]]
     assert api.ui("POST", f"/requests/{request_id}/read", {"message_ids": ids})[1] == {"read": 1}
     assert web_unread(api, request_id) is False
-    # Everything the human does reaches the claimer, the release included.
-    for action in ("messages", "release"):
-        body = {"message_id": new_id(), "body": "x"}
-        assert api.ui("POST", f"/requests/{request_id}/{action}", body)[0] == 200
-    assert mac.reply_kinds() == ["reply", "released"]
+    ui_act(api, request_id, "messages")
+    assert mac.reply_kinds() == ["reply"]
+    ui_act(api, request_id, "release")
+    assert (mac.reply_kinds(), mac.open_ids()) == ([], [request_id])
     assert web_unread(api, request_id) is False
 
 
@@ -271,7 +288,7 @@ def test_worktrees_of_one_repository(api):
     assert (a.reply_kinds(), b.reply_kinds(), other.reply_kinds()) == (["reply"], [], ["reply"])
     a.act(request_id, "messages")
     assert b.reply_kinds() == ["reply"]
-    assert a.reply_kinds() == ["reply"]  # still only the one written by b
+    assert a.reply_kinds() == []
 
 
 def test_same_branch_on_both_sides_is_shown(api):
@@ -306,6 +323,333 @@ def test_sender_outside_git_is_told_anywhere_on_the_device(api):
     assert nowhere.reply_kinds() == api.device("mac").reply_kinds() == ["declined"]
 
 
+# --- who is addressed -------------------------------------------------------------------
+
+REPO = "github.com/fdshg693/ai"
+MAC = {"device": "mac", "repo": REPO, "audience": "ai"}
+WSL = {"device": "wsl", "repo": REPO, "audience": "ai"}
+HUMAN = {"audience": "human"}
+ASKED = {"repo": REPO}  # the target of the request itself
+
+
+@pytest.mark.parametrize(
+    ("sender", "writer", "claimed", "action", "expected"),
+    [
+        ("mac", "wsl", False, "messages", MAC),
+        ("mac", "wsl", True, "messages", MAC),
+        ("mac", "win", True, "messages", MAC),
+        ("mac", "ui", True, "messages", MAC),
+        ("ui", "wsl", True, "messages", HUMAN),
+        ("mac", "mac", True, "messages", WSL),
+        ("mac", "mac", False, "messages", ASKED),
+        ("ui", "ui", True, "messages", WSL),
+        ("ui", "ui", False, "messages", ASKED),
+        ("mac", "wsl", True, "done", MAC),
+        ("mac", "ui", True, "done", MAC),
+        ("mac", "ui", False, "done", MAC),
+        ("ui", "wsl", True, "done", HUMAN),
+        ("ui", "ui", True, "done", WSL),
+        ("ui", "ui", False, "done", None),
+        ("mac", "wsl", False, "decline", MAC),
+        ("mac", "mac", False, "decline", None),
+        ("ui", "ui", True, "decline", WSL),
+        ("mac", "mac", True, "cancel", WSL),
+        ("mac", "mac", False, "cancel", None),
+        ("mac", "ui", True, "cancel", WSL),
+        ("mac", "ui", False, "cancel", MAC),
+        ("ui", "ui", False, "cancel", None),
+    ],
+)
+def test_default_target(api, sender, writer, claimed, action, expected):
+    devices = {name: api.device(name) for name in ("mac", "wsl", "win")}
+    target = {"repo": "fdshg693/AI"}
+    if sender == "ui":
+        request_id = web_send(api, target=target)
+    else:
+        request_id = devices[sender].send(**target)
+    if claimed:
+        devices["wsl"].act(request_id, "claim")
+    if writer == "ui":
+        ui_act(api, request_id, action)
+    else:
+        assert devices[writer].act(request_id, action)[0] == 200
+    assert last_message(api, request_id)["target"] == expected
+    told = {name for name, device in devices.items() if device.reply_kinds()}
+    if expected == ASKED:
+        assert told == set(devices) - {writer}
+    else:
+        assert told == ({expected["device"]} if expected and "device" in expected else set())
+    assert web_unread(api, request_id) is (expected == HUMAN)
+
+
+@pytest.mark.parametrize("by_ui", [True, False])
+def test_reopen_tells_the_claimer_or_waits_again(api, by_ui):
+    mac, wsl = api.device("mac"), api.device("wsl")
+
+    def reopen(request_id):
+        if by_ui:
+            return ui_act(api, request_id, "reopen")
+        return mac.act(request_id, "reopen")[1]["request"]
+
+    claimed, declined = mac.send(), mac.send(device="wsl")
+    wsl.act(claimed, "claim")
+    wsl.act(claimed, "done")
+    wsl.act(declined, "decline")
+    assert reopen(claimed)["status"] == "claimed"
+    assert last_message(api, claimed)["target"] == WSL
+    assert wsl.reply_kinds() == ["reopened"]
+    assert reopen(declined)["status"] == "open"
+    assert last_message(api, declined)["target"] == {"device": "wsl"}
+    assert (wsl.open_ids(), wsl.reply_kinds()) == ([declined], ["reopened"])
+    assert mac.reply_kinds() == []
+
+
+@pytest.mark.parametrize("audience", ["human", "ai", None])
+def test_audience_decides_who_is_told(api, audience):
+    mac, wsl = api.device("mac"), api.device("wsl")
+    target = {"device": "wsl"} | ({"audience": audience} if audience else {})
+    request_id = mac.send(**target)
+    assert wsl.open_ids() == ([] if audience == "human" else [request_id])
+    assert web_unread(api, request_id) is False
+    assert mac.act(request_id, "messages", target=target)[0] == 200
+    assert wsl.reply_kinds() == ([] if audience == "human" else ["reply"])
+    assert web_unread(api, request_id) is (audience == "human")
+    listed = api.ui("GET", "/requests")[1]["requests"][0]
+    assert listed["target"] == last_message(api, request_id)["target"] == target
+    # The audience is not a permission.
+    assert wsl.act(request_id, "claim")[0] == 200
+
+
+def test_human_completes_an_open_request(api):
+    mac = api.device("mac")
+    request_id = mac.send(device="mac", repo=AI, audience="human")
+    assert mac.act(request_id, "done")[0] == 409
+    assert ui_act(api, request_id, "done")["status"] == "done"
+    assert mac.reply_kinds() == ["done"]
+    assert ui_act(api, request_id, "reopen")["status"] == "open"
+
+
+def test_three_environments(api):
+    mac, wsl, win = api.device("mac"), api.device("wsl"), api.device("win")
+
+    def told():
+        return [bool(device.reply_kinds()) for device in (mac, wsl, win)]
+
+    request_id = mac.send(device="win")
+    win.act(request_id, "claim")
+    win.act(request_id, "messages", target={"device": "wsl"})
+    assert told() == [False, True, False]
+    (message,) = wsl.inbox()["replies"][0]["messages"]
+    assert message["target"] == {"device": "wsl"}
+    assert wsl.act(request_id, "claim")[0] == 409
+    wsl.act(request_id, "messages")
+    assert told() == [True, False, False]
+    wsl.act(request_id, "messages", target={"device": "win"})
+    assert told() == [False, False, True]
+    win.act(request_id, "done")
+    assert told() == [True, False, False]
+
+
+def test_release_hands_over(api):
+    mac, wsl, win = api.device("mac"), api.device("wsl"), api.device("win")
+    request_id = mac.send(device="win", branch="main", repo=AI)
+    win.act(request_id, "claim")
+    win.act(request_id, "messages")
+    win.act(request_id, "release", target={"device": "wsl"})
+    assert (win.open_ids(), wsl.open_ids()) == ([], [request_id])
+    assert mac.reply_kinds() == wsl.reply_kinds() == []
+    assert last_message(api, request_id)["target"] == {"device": "wsl"}
+    assert win.act(request_id, "claim")[0] == 403
+    wsl.act(request_id, "claim")
+    wsl.act(request_id, "release")
+    assert wsl.open_ids() == [request_id]  # without a target it stays
+
+
+def test_open_request_stays_whatever_is_said(api):
+    mac, wsl = api.device("mac"), api.device("wsl")
+    request_id = mac.send(device="wsl")
+    wsl.act(request_id, "messages", "question")
+    assert (mac.reply_kinds(), wsl.open_ids()) == (["reply"], [request_id])
+    wsl.act(request_id, "claim")
+    assert mac.reply_kinds() == ["reply"]  # the question survives the claim
+    wsl.act(request_id, "release")
+    ui_act(api, request_id, "messages", target=HUMAN)
+    assert (mac.reply_kinds(), wsl.open_ids()) == ([], [request_id])
+
+
+def test_question_between_worktrees_before_the_claim(api):
+    a, b = api.device("mac", branch="a"), api.device("mac", branch="b")
+    request_id = a.send(branch="b")
+    b.act(request_id, "messages", "question")
+    assert (a.reply_kinds(), b.reply_kinds()) == (["reply"], [])
+    a.act(request_id, "messages", "answer")
+    assert (a.reply_kinds(), b.reply_kinds()) == ([], ["reply"])
+
+
+def test_own_branch_is_hidden_only_on_the_own_device(api):
+    mac, wsl = api.device("mac"), api.device("wsl")
+    request_id = mac.send()
+    mac.act(request_id, "messages")
+    assert (mac.reply_kinds(), wsl.reply_kinds()) == ([], ["reply"])
+    mac.act(request_id, "messages", target={"device": "mac"})
+    assert (mac.reply_kinds(), wsl.reply_kinds()) == (["reply"], [])
+
+
+def test_target_of_a_message_is_checked(api):
+    mac = api.device("mac")
+    request_id, message_id = mac.send(), new_id()
+    for target in ({"device": "typo"}, {"audience": "x"}, {"audience": ["ai"]}, {"for": "ai"}):
+        assert mac.act(request_id, "messages", target=target)[0] == 400
+    for action in ("claim", "cancel", "reopen"):
+        assert mac.act(request_id, action, target={"device": "mac"})[0] == 400
+    api.ui("POST", "/devices", {"name": "old"})
+    old = {"device": "old"}
+    assert mac.act(request_id, "messages", message_id=message_id, target=old)[0] == 200
+    api.ui("POST", "/devices/old/revoke")
+    assert mac.act(request_id, "messages", target=old)[0] == 400
+    # A resend succeeds before its target is looked at.
+    assert mac.act(request_id, "messages", message_id=message_id, target=old)[0] == 200
+    assert kinds(api, request_id) == ["reply"]
+
+
+def test_report_reaches_a_revoked_sender(api):
+    mac, wsl = api.device("mac"), api.device("wsl")
+    request_id = mac.send()
+    wsl.act(request_id, "claim")
+    api.ui("POST", "/devices/mac/revoke")
+    assert wsl.act(request_id, "done")[0] == 200
+
+
+# --- the time from which an AI is told --------------------------------------------------
+
+HOUR = 3600
+
+
+def test_reminder(api, clock):
+    mac = api.device("mac", branch="today")
+    request_id = mac.send(device="mac", repo=AI, audience="ai", not_before=clock.later(HOUR))
+    assert mac.open_ids() == []
+    detail = mac.get(f"/requests/{request_id}")[1]["request"]
+    listed = mac.get("/requests")[1]["requests"][0]
+    assert detail["not_before"] == listed["not_before"] > detail["created_at"]
+    assert detail["not_before"].endswith("Z")
+    clock.now += HOUR
+    newer = mac.send()
+    clock.now += 1
+    tomorrow = api.device("mac", branch="tomorrow")
+    assert set(tomorrow.open_ids()) == {request_id, newer}
+    tomorrow.act(request_id, "claim")
+    assert tomorrow.inbox()["claimed"][0]["id"] == request_id
+    # Put off, then done: nobody gets a report of their own reminder.
+    tomorrow.act(request_id, "release", not_before=clock.later(HOUR))
+    assert tomorrow.open_ids() == [newer]
+    later = mac.send()
+    clock.now += HOUR
+    assert tomorrow.open_ids() == [request_id, later, newer]  # by the time it was told
+    tomorrow.act(request_id, "claim")
+    tomorrow.act(request_id, "release")
+    assert tomorrow.inbox()["open"][0]["not_before"] is None
+    tomorrow.act(request_id, "claim")
+    tomorrow.act(request_id, "done")
+    assert mac.reply_kinds() == tomorrow.reply_kinds() == []
+
+
+def test_everything_can_be_done_ahead_of_time(api, clock):
+    mac = api.device("mac")
+    claimed, declined, deleted, edited = (mac.send(not_before=clock.later(HOUR)) for _ in range(4))
+    assert mac.act(claimed, "claim")[0] == mac.act(declined, "decline")[0] == 200
+    assert [request["id"] for request in mac.inbox()["claimed"]] == [claimed]
+    assert api.ui("DELETE", f"/requests/{deleted}")[0] == 200
+    path = f"/requests/{edited}"
+    assert api.ui("PATCH", path, {"version": 1, "title": "new"})[0] == 200
+    assert mac.open_ids() == []  # the time is kept when it is not given
+    status, payload = api.ui("PATCH", path, {"version": 2, "not_before": None})
+    assert (status, payload["request"]["not_before"]) == (200, None)
+    assert mac.open_ids() == [edited]
+
+
+@pytest.mark.parametrize("writer", ["mac", "ui", "win"])
+def test_addition_to_a_held_request_waits_too(api, clock, writer):
+    mac, wsl, win = api.device("mac"), api.device("wsl"), api.device("win")
+    request_id, message_id = mac.send(device="wsl", not_before=clock.later(HOUR)), new_id()
+    target = {"device": "wsl"}
+    if writer == "ui":
+        ui_act(api, request_id, "messages", message_id=message_id, target=target)
+    else:
+        session = {"mac": mac, "win": win}[writer]
+        assert session.act(request_id, "messages", message_id=message_id, target=target)[0] == 200
+    assert wsl.reply_kinds() == wsl.open_ids() == []
+    path = f"/requests/{request_id}/read"
+    assert wsl.post(path, message_ids=[message_id])[1] == {"read": 0}
+    edit = {"version": 1, "not_before": clock.later(2 * HOUR)}
+    assert api.ui("PATCH", f"/requests/{request_id}", edit)[0] == 200
+    clock.now += 1.5 * HOUR
+    assert wsl.reply_kinds() == []  # the edited time counts
+    clock.now += HOUR
+    assert (wsl.reply_kinds(), wsl.open_ids()) == (["reply"], [request_id])
+    assert wsl.post(path, message_ids=[message_id])[1] == {"read": 1}
+
+
+def test_question_about_a_held_request_reaches_the_human(api, clock):
+    request_id = web_send(api, not_before=clock.later(HOUR))
+    api.device("mac").act(request_id, "messages")
+    assert web_unread(api, request_id) is True
+    assert ui_read(api, request_id, last_message(api, request_id)["id"]) == 1
+
+
+@pytest.mark.parametrize("audience", ["human", "ai"])
+def test_reply_with_a_time(api, clock, audience):
+    mac, wsl = api.device("mac"), api.device("wsl")
+    request_id, message_id = mac.send(), new_id()
+    wsl.act(request_id, "claim")
+    fields = {"target": {"audience": audience}, "not_before": clock.later(HOUR)}
+    wsl.act(request_id, "messages", message_id=message_id, **fields)
+
+    def unread():
+        return web_unread(api, request_id) if audience == "human" else bool(mac.reply_kinds())
+
+    def read():
+        if audience == "human":
+            return ui_read(api, request_id, message_id)
+        return mac.post(f"/requests/{request_id}/read", message_ids=[message_id])[1]["read"]
+
+    assert (unread(), read()) == (False, 0)
+    detail = api.ui("GET", f"/requests/{request_id}")[1]
+    assert detail["request"]["not_before"] is None  # the request keeps its own time
+    expected = detail["messages"][-1]["not_before"]
+    assert expected
+    clock.now += HOUR
+    assert unread() is True
+    if audience == "ai":
+        assert mac.inbox()["replies"][0]["messages"][0]["not_before"] == expected
+    assert (read(), unread()) == (1, False)
+
+
+def test_index_that_lags_behind_is_not_believed(api, monkeypatch):
+    mac = api.device("mac")
+    request_id = mac.send()
+    stale = list(store.by_status("open"))
+    mac.act(request_id, "claim")
+    monkeypatch.setattr(store, "by_status", lambda status: stale if status == "open" else [])
+    assert mac.open_ids() == []
+
+
+def test_times_are_checked(api):
+    mac = api.device("mac")
+    request_id = mac.send()
+
+    def stored(value):
+        status, _ = mac.act(request_id, "messages", not_before=value)
+        return last_message(api, request_id)["not_before"] if status == 200 else status
+
+    assert stored("2020-01-01T09:00:00+09:00") == "2020-01-01T00:00:00.000000Z"
+    assert stored("2030-01-01T00:00Z") == "2030-01-01T00:00:00.000000Z"
+    for value in ("2030-01-01T00:00", "tomorrow", "", 1, "0001-01-01T00:00+09:00"):
+        assert stored(value) == 400
+    for action in ("claim", "done", "decline", "cancel", "reopen"):
+        assert mac.act(request_id, action, not_before="2030-01-01T00:00Z")[0] == 400
+
+
 # --- reading ----------------------------------------------------------------------------
 
 
@@ -319,9 +663,45 @@ def test_read_only_what_was_shown_to_this_session(api):
     path = f"/requests/{request_id}/read"
     assert api.device("mac", origin=TOOLS).post(path, message_ids=[shown])[1] == {"read": 0}
     assert wsl.post(path, message_ids=[shown])[1] == {"read": 0}
-    assert mac.post(path, message_ids=[shown])[1] == {"read": 1}
+    assert mac.post(path, message_ids=[shown])[1] == {"read": 0}  # replaced by the later one
+    assert ui_read(api, request_id, later) == 0  # looking in the UI is not reading for the AI
     (reply,) = mac.inbox()["replies"]
     assert [message["id"] for message in reply["messages"]] == [later]
+    assert mac.post(path, message_ids=[shown, later])[1] == {"read": 1}
+    assert mac.reply_kinds() == []
+
+
+def test_message_written_while_reading_stays_unread(api, monkeypatch):
+    mac, wsl = api.device("mac"), api.device("wsl")
+    request_id, shown = mac.send(), new_id()
+    wsl.act(request_id, "messages", message_id=shown)
+    delete_notice = store.delete_notice
+
+    def late(notice):
+        wsl.act(request_id, "messages", "next")
+        return delete_notice(notice)
+
+    monkeypatch.setattr(store, "delete_notice", late)
+    assert mac.post(f"/requests/{request_id}/read", message_ids=[shown])[1] == {"read": 0}
+    assert mac.inbox()["replies"][0]["messages"][0]["preview"] == "next"
+
+
+@pytest.mark.parametrize(("failures", "expected"), [(2, 200), (99, 503)])
+def test_single_changes_survive_a_transaction(api, monkeypatch, failures, expected):
+    mac, wsl = api.device("mac"), api.device("wsl")
+    request_id, shown = mac.send(), new_id()
+    wsl.act(request_id, "messages", message_id=shown)
+    delete_item, left = store.client.delete_item, [failures]
+
+    def conflicting(**arguments):
+        if left[0]:
+            left[0] -= 1
+            error = {"Error": {"Code": "TransactionConflictException"}}
+            raise ClientError(error, "DeleteItem")
+        return delete_item(**arguments)
+
+    monkeypatch.setattr(store.client, "delete_item", conflicting)
+    assert mac.post(f"/requests/{request_id}/read", message_ids=[shown])[0] == expected
 
 
 # --- editing, deleting, listing ---------------------------------------------------------

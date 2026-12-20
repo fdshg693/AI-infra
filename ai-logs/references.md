@@ -54,7 +54,7 @@
 - <https://letsencrypt.org/2025/01/16/6-day-and-ip-certs> — IP 証明書の検証は http-01 と tls-alpn-01 だけ（dns-01 不可）。本基盤は http-01（80 番）
 - <https://caddy.community/t/shortlived-certificates-from-lets-encrypt/33399> — Caddy で `issuer acme { profile shortlived }` を指定する方法
 - <https://github.com/caddyserver/caddy/issues/7399> — Caddy の公的 IP 証明書の対応状況（v2.10.0 は拒否、以降の版で IPv4 は取得可）。本基盤は 2.11.9 を固定
-- Claude Code の gRPC エクスポータは IP 宛ての TLS で失敗する（grpc-js が IP を servername に渡し Node が拒否）ため、OTLP/HTTP にした。経緯は [docs/client-setup.md](docs/client-setup.md#なぜ-otlphttp-か)
+- Claude Code の gRPC エクスポータは IP 宛ての TLS で失敗する（grpc-js が IP を servername に渡し Node が拒否）ため、VM には OTLP/HTTP で送っていた。今の受け口は JSON だけを受ける（[README](README.md#aws-の受け口vm-の後継)）
 
 ## さくらのクラウド VM 料金
 

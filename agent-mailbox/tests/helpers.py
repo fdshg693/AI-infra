@@ -2,6 +2,7 @@
 
 import json
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import devices
@@ -62,6 +63,11 @@ class Clock:
     def sleep(self, seconds):
         self.now += seconds
 
+    def later(self, seconds):
+        """The time that many seconds from now, as a client writes it."""
+
+        return datetime.fromtimestamp(self.now + seconds, timezone(timedelta(hours=9))).isoformat()
+
 
 def new_id():
     return str(uuid.uuid4())
@@ -72,6 +78,7 @@ class Api:
 
     def __init__(self):
         self.tokens = {}
+        self.response_headers = {}  # of the last call
 
     def raw(self, method, path, body=None, headers=None, claims=None, query=None):
         event = {
@@ -86,6 +93,7 @@ class Api:
         if claims is not None:
             event["requestContext"]["authorizer"] = {"jwt": {"claims": claims}}
         response = handler.lambda_handler(event, None)
+        self.response_headers = response["headers"]
         return response["statusCode"], json.loads(response["body"])
 
     def ui(self, method, path, body=None, query=None):
@@ -111,12 +119,14 @@ class Device:
 
     def __init__(self, api, name, session):
         self.api, self.name, self.session = api, name, session
+        self.user_agent = None
 
     def headers(self):
-        return {
+        headers = {
             "authorization": f"Bearer {self.api.tokens[self.name]}",
             "x-agent-mailbox-device": self.name,
         }
+        return headers if self.user_agent is None else headers | {"user-agent": self.user_agent}
 
     def get(self, path, **query):
         return self.api.raw("GET", "/api/device" + path, headers=self.headers(), query=query)
@@ -126,14 +136,16 @@ class Device:
             "POST", "/api/device" + path, {"session": self.session} | body, self.headers()
         )
 
-    def send(self, title="title", body="body", **target):
-        status, payload = self.post("/requests", id=new_id(), title=title, body=body, target=target)
+    def send(self, title="title", body="body", not_before=None, **target):
+        fields = {"id": new_id(), "title": title, "body": body, "not_before": not_before}
+        status, payload = self.post("/requests", **fields, target=target)
         assert status == 200, payload
         return payload["request"]["id"]
 
-    def act(self, request_id, action, body="text", message_id=None):
+    def act(self, request_id, action, body="text", message_id=None, **extra):
         name = "claim_id" if action == "claim" else "message_id"
         fields = {name: message_id or new_id()} | ({} if action == "claim" else {"body": body})
+        fields |= extra
         return self.post(f"/requests/{request_id}/{action}", **fields)
 
     def inbox(self):

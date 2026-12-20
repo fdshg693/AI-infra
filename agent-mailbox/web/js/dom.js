@@ -1,6 +1,6 @@
 // 要素を作る部品。文字列は必ずテキストとして入り、HTML として解釈されない。
 
-import { linkify, timeText } from './logic.js';
+import { linkify, STATUS_LABELS, timeText, waitingFor } from './logic.js';
 
 /** 属性は文字列、`on…` は関数、真偽値は付ける／付けない。子の null と false は無視する。 */
 export function h(tag, attributes = {}, ...children) {
@@ -28,6 +28,16 @@ export function bodyText(text) {
 
 export const time = (value) =>
   value ? h('time', { datetime: value }, timeText(value)) : h('span', {}, '—');
+
+/** 依頼の状態と、「対応待ち」「受信待ち」の印。 */
+export function statusBadges(request) {
+  const waiting = waitingFor(request);
+  return [
+    waiting === 'human' && h('span', { class: 'badge waiting' }, '対応待ち'),
+    waiting === 'time' && h('span', { class: 'badge' }, '受信待ち'),
+    h('span', { class: `badge ${request.status}` }, STATUS_LABELS[request.status]),
+  ];
+}
 
 export const field = (label, control, hint) =>
   h('label', { class: 'field' }, h('span', {}, label), control, hint && h('small', {}, hint));

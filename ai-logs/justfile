@@ -17,6 +17,7 @@ archive_reqs := docker_dir + "/archive-exporter/requirements.txt"
 archive_tf_dir := tf_dir + "/archive"
 # Standard-library scripts. Not the bare `python`: macOS does not have it, and --no-project keeps uv from syncing the umbrella workspace.
 python := "uv run --quiet --no-project --python '>=3.11' python"
+logs := "uv run --quiet --no-project --python '>=3.11' --with boto3 python " + scripts_dir + "/logs.py"
 
 # List available recipes
 default:
@@ -87,7 +88,7 @@ log-services:
 verify-pipeline:
     bash {{scripts_dir}}/verify_pipeline.sh
 
-# E2E-verify the REAL `claude` CLI sends telemetry that reaches Loki (env vars passed explicitly, not relying on ambient shell)
+# E2E-verify the REAL `claude` CLI sends telemetry that reaches S3 (settings passed explicitly; without AWS credentials only the client side is checked)
 verify-client:
     bash {{scripts_dir}}/verify_client.sh
 
@@ -151,8 +152,53 @@ archive-pull *args:
 archive-search *args:
     uv run --with-requirements {{archive_reqs}} python {{archive_script}} search "$@"
 
+# --- AWS receiver (Function URL -> Lambda -> S3), the successor of the VM ---
+# Its own root module and state (terraform/ingest). Prereq: AWS credentials and terraform/ingest/terraform.tfvars.
+
+# Make a new OTLP token: the token goes to .env (INGEST_TOKEN), its sha256 to terraform.tfvars. Prints neither
+ingest-token:
+    @{{python}} {{scripts_dir}}/manage.py token
+
+# Terraform (AWS receiver): connect to the shared state bucket
+ingest-init:
+    @{{python}} {{scripts_dir}}/manage.py init
+
+# Terraform (AWS receiver): show the changes and save the plan for `just ingest-apply`
+ingest-plan:
+    @{{python}} {{scripts_dir}}/manage.py plan
+
+# Terraform (AWS receiver): apply the saved plan, only when it destroys nothing, and write INGEST_ENDPOINT to .env
+ingest-apply:
+    @{{python}} {{scripts_dir}}/manage.py apply
+
+# E2E-verify the AWS receiver with a synthetic log (service.name=ai-logs-verify, stays in S3): 200 / 401 / 404 and one object
+verify-ingest:
+    @{{python}} {{scripts_dir}}/manage.py verify
+
+# --- Logs in S3 (AWS credentials; the bucket name comes from the Terraform output, or LOGS_BUCKET in .env) ---
+# Downloads are cached in temp/logs/. Dates are UTC unless --jst is given. Each recipe takes --help.
+
+# Show the newest logs in S3 (becomes `logs` when the VM is gone). e.g. `just logs-s3 15m 200 claude-code`
+logs-s3 since="1h" limit="200" service="":
+    @{{logs}} logs --since "{{since}}" --limit "{{limit}}" --service "{{service}}"
+
+# Search S3, VM-era logs included. e.g. `just search --jst --date 2026-12-19 --grep 'api_request|tool_result'`, `just search --all --json | jq .labels.event_name`
+[positional-arguments]
+search *args:
+    @{{logs}} search "$@"
+
+# Write S3 logs to temp/logs/jsonl/<UTC date>.jsonl. e.g. `just pull 2026-12-19`, `just pull --from 2026-12-01`, `just pull --all`
+[positional-arguments]
+pull *args:
+    @{{logs}} pull "$@"
+
+# List what S3 holds per UTC date. e.g. `just list --from 2026-12-01`
+[positional-arguments]
+list *args:
+    @{{logs}} list "$@"
+
 # --- Local dev machine client settings (Claude Code / Codex CLI OTLP export) ---
-# Prereq: .env must exist in this directory with SERVER_IP / OTLP_AUTH_TOKEN filled in
+# Prereq: .env must exist in this directory with INGEST_ENDPOINT / INGEST_TOKEN filled in
 # (cp .env.example .env; see docs/client-setup.md for where the values come from).
 # just is a thin wrapper; the actual logic lives in scripts/client_env.py.
 
@@ -179,6 +225,6 @@ codex-install:
 codex-purge:
     @{{python}} {{scripts_dir}}/client_env.py codex-purge
 
-# Unit tests (temporary home; nothing is sent)
+# Unit tests (temporary home, stubbed AWS; nothing is sent)
 test:
-    uv run --no-project --python '>=3.11' --with pytest python -m pytest tests
+    uv run --no-project --python '>=3.11' --with pytest --with boto3 python -m pytest tests
