@@ -152,6 +152,10 @@ archive-pull *args:
 archive-search *args:
     uv run --with-requirements {{archive_reqs}} python {{archive_script}} search "$@"
 
+# Copy every archived date to S3 archive/ and compare dates, entries and hashes (local; repeatable; deletes nothing)
+archive-import:
+    @uv run --quiet --no-project --python '>=3.11' --with boto3 --with-requirements {{archive_reqs}} python {{scripts_dir}}/import_archive.py
+
 # --- AWS receiver (Function URL -> Lambda -> S3), the successor of the VM ---
 # Its own root module and state (terraform/ingest). Prereq: AWS credentials and terraform/ingest/terraform.tfvars.
 

@@ -108,7 +108,7 @@ just codex-install    # やめるときは just codex-purge
 - トークンを変えたときは、`.env` を直してもう一度実行する
 - 別の `[otel]` が既にあれば、上書きせずに止まる。自分で書いた設定なら手で消す。`codex-install` が別の受け口宛てに書いたものなら `just codex-purge` で消してから入れ直す。旧 VM 宛てのものは、そのまま置き換わる
 - コマンドの出力は送らない（`tool_result.max_bytes = 0`）。実行したコマンドの引数は送られる
-- 反映には、実行中の Codex を開き直す
+- 反映には、実行中の Codex を開き直す。対話の Codex は常駐の app-server デーモンを経由することがあり、デーモンは起動時の設定のまま送り続ける。作業中の Codex が無いときに `codex app-server daemon restart` も実行する（`--no-daemon` で起動した Codex と `codex exec` には要らない）
 
 入る内容は [README の Codex CLI 節](../README.md#codex-cli)。
 
@@ -168,6 +168,8 @@ uv run vscode-profiles --wsl Ubuntu-24.04 diff --prefix claudeCode. --by-profile
 | `just logs-s3 15m 50 codex_exec`  | Codex のログが届いているか。`codex exec "hello"` を 1 回実行してから見る。対話セッションは `service_name` が違うので、3 つ目の引数を省いて見る                                          |
 | `just verify-ingest`              | 受け口そのものの動作（合成データで 200・401・404）。AWS の認証情報が要る                                                                                                                |
 
+VS Code 拡張のイベントも `terminal_type` が `non-interactive` になり、`claude -p` と区別できない（2.1.353 で確認。以前の版は `vscode`）。拡張から届いたかは、そのセッションの ID で `just search --label session_id=<ID>` を引く。
+
 `verify-client` が通って普段の操作が届かないなら、`env-install` の書き込みか再起動に問題がある。
 
 WSL から届いたかは、イベントの `terminal_type`（`wsl-Ubuntu-24.04`）・`wsl_version`（`2`）・`os_type`（`linux`）で見分ける。例: `just search --jst --date <日付> --label terminal_type=wsl-Ubuntu-24.04`。
@@ -177,6 +179,7 @@ WSL から届いたかは、イベントの `terminal_type`（`wsl-Ubuntu-24.04`
 | 症状・原因                                      | 対処                                                                                                                                                                                                                                                      |
 | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 再起動していない                                | Claude Code は起動時に `settings.json` を読む。VS Code のウィンドウや `claude` を開き直す                                                                                                                                                                 |
+| Codex の対話だけ届かない                        | 設定を入れる前から動いている app-server デーモンが、古い送信先へ送っている。`codex app-server daemon restart` を実行する                                                                                                                                  |
 | Bash ツール・hook・MCP サーバーのイベントが無い | 仕様。OTel 変数は子プロセスに渡らず、計装されるのは Claude Code 本体のイベントだけ。Claude Code の Bash ツールで `env` を見ても `OTEL_*` は出ないので、設定の確認にもならない（`settings.json` を見る）                                                   |
 | 環境変数で入れた値が効かない                    | `~/.claude/settings.json` の `env` か管理者設定が勝っている（上記）                                                                                                                                                                                       |
 | 404 になる                                      | エンドポイントに信号別のパスを付けている、または付け忘れている。Claude Code は `OTEL_EXPORTER_OTLP_ENDPOINT` にベース URL を書けば `/v1/logs` を自分で足す。Codex は足さないので `/v1/logs` まで書く。`env-install`・`codex-install` はどちらも正しく書く |
