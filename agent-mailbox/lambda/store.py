@@ -149,10 +149,22 @@ def create_request(request: dict) -> bool:
 
 
 def commit(
-    before: dict, after: dict, message: dict | None = None, notice: dict | object | None = KEEP
+    before: dict,
+    after: dict,
+    message: dict | None = None,
+    notice: dict | object | None = KEEP,
+    *,
+    replace: bool = False,
+    remove: str | None = None,
+    notice_of: str | None = None,
 ) -> None:
     """Replace ``before`` with ``after``, add its message and replace the notice, or raise
     Conflict. ``notice`` None removes the notice.
+
+    ``replace`` makes ``message`` replace an existing message instead of adding one.
+    ``remove`` deletes the message of that ID, which must exist. ``notice_of`` writes the
+    notice only while it still belongs to that message: the UI or a device may have read it
+    outside any transaction, and an unconditional write would make it unread again.
 
     ``revision`` changes on every write, so this is a compare-and-set of the whole request.
     """
@@ -178,7 +190,19 @@ def commit(
                 "Put": {
                     "TableName": TABLE_NAME,
                     "Item": _dump(message | {"pk": pk, "sk": f"message#{message['id']}"}),
-                    "ConditionExpression": "attribute_not_exists(pk)",
+                    "ConditionExpression": (
+                        "attribute_exists(pk)" if replace else "attribute_not_exists(pk)"
+                    ),
+                }
+            }
+        )
+    if remove:
+        changes.append(
+            {
+                "Delete": {
+                    "TableName": TABLE_NAME,
+                    "Key": _key(pk, f"message#{remove}"),
+                    "ConditionExpression": "attribute_exists(pk)",
                 }
             }
         )
@@ -191,7 +215,11 @@ def commit(
             "index_pk": _notice_pk(notice["target"].get("audience") == "human"),
             "index_sk": f"{notice['from']}#{notice['message_id']}",
         }
-        changes.append({"Put": {"TableName": TABLE_NAME, "Item": _dump(item)}})
+        put: dict = {"TableName": TABLE_NAME, "Item": _dump(item)}
+        if notice_of:
+            put["ConditionExpression"] = "message_id = :mid"
+            put["ExpressionAttributeValues"] = {":mid": {"S": notice_of}}
+        changes.append({"Put": put})
     try:
         client.transact_write_items(TransactItems=changes)
     except ClientError as error:

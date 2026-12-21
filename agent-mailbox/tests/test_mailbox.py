@@ -743,8 +743,16 @@ def test_edit(api):
     mac.act(request_id, "messages")
     assert api.ui("PATCH", path, {"version": 2, "body": "later"})[0] == 200
     assert mac.inbox()["open"][0]["preview"] == "later"
+    # Any state may be edited, but the time only while it is open.
     mac.act(request_id, "claim")
-    assert api.ui("PATCH", path, {"version": 3, "title": "x"})[0] == 409
+    status, payload = api.ui("PATCH", path, {"version": 4, "not_before": None})
+    assert (status, payload["error"]["code"]) == (409, "invalid_state")
+    status, payload = api.ui("PATCH", path, {"version": 4, "title": "x", "target": {}})
+    assert (status, payload["request"]["status"]) == (200, "claimed")
+    mac.act(request_id, "done")
+    status, payload = api.ui("PATCH", path, {"version": 6, "body": "closed"})
+    assert (status, payload["request"]["status"]) == (200, "done")
+    assert payload["request"]["expires_at"] == store.get_request(request_id)["expires_at"]
     assert mac.api.raw("PATCH", f"/api/device{path}", {}, mac.headers())[0] == 405
 
 
@@ -759,6 +767,152 @@ def test_delete_leaves_nothing(api):
     assert mac.inbox()["replies"] == []
     assert mac.get(f"/requests/{request_id}")[0] == 404
     assert mac.act(request_id, "messages")[0] == 404
+
+
+def message_path(request_id, message_id):
+    return f"/requests/{request_id}/messages/{message_id}"
+
+
+def version_of(api, request_id):
+    return api.ui("GET", f"/requests/{request_id}")[1]["request"]["version"]
+
+
+def edit_message(api, request_id, message_id, **changes):
+    body = {"version": version_of(api, request_id)} | changes
+    return api.ui("PATCH", message_path(request_id, message_id), body)
+
+
+def delete_message(api, request_id, message_id):
+    body = {"version": version_of(api, request_id)}
+    return api.ui("DELETE", message_path(request_id, message_id), body)
+
+
+def test_edit_message(api):
+    mac, wsl = api.device("mac"), api.device("wsl")
+    request_id = mac.send()
+    wsl.act(request_id, "claim")
+    question = new_id()
+    wsl.act(request_id, "messages", "question", message_id=question)
+    version = version_of(api, request_id)
+    status, payload = edit_message(api, request_id, question, body="better question")
+    assert status == 200, payload
+    assert payload["request"]["version"] == version + 1
+    assert payload["message"]["edited_at"]
+    detail = api.ui("GET", f"/requests/{request_id}")[1]
+    assert detail["messages"][-1]["body"] == "better question"
+    assert detail["messages"][-1]["edited_at"]
+    assert detail["notice_message_id"] == question
+    # The notice follows the body and stays unread.
+    assert mac.inbox()["replies"][0]["messages"][0]["preview"] == "better question"
+    # An old version is refused with the latest request.
+    path = message_path(request_id, question)
+    status, payload = api.ui("PATCH", path, {"version": version, "body": "x"})
+    assert (status, payload["error"]["code"]) == (409, "version_conflict")
+    assert payload["request"]["version"] == version + 1
+    assert api.ui("PATCH", message_path(request_id, new_id()), {"version": version + 1})[0] == 400
+    status, payload = edit_message(api, request_id, new_id(), body="x")
+    assert (status, payload["error"]["code"]) == (404, "not_found")
+    assert mac.api.raw("PATCH", f"/api/device{path}", {}, mac.headers())[0] == 404
+
+
+def test_edited_message_kinds(api):
+    mac, wsl = api.device("mac"), api.device("wsl")
+    request_id = mac.send()
+    claim = new_id()
+    wsl.act(request_id, "claim", message_id=claim)
+    status, payload = edit_message(api, request_id, claim, target={"audience": "human"})
+    assert (status, payload["error"]["code"]) == (400, "invalid")
+    assert edit_message(api, request_id, claim, body="taking it")[0] == 200
+    report = new_id()
+    wsl.act(request_id, "done", message_id=report)
+    assert edit_message(api, request_id, report, not_before=None)[0] == 400
+    assert edit_message(api, request_id, report, target=None)[0] == 400
+    assert edit_message(api, request_id, report, target={"device": "nowhere"})[0] == 400
+    # The message keeps the expiry of the closed request.
+    assert edit_message(api, request_id, report, body="all done")[0] == 200
+    assert len(expiries(request_id)) == 1
+
+
+def test_readdressed_last_message_is_told_again(api):
+    mac, wsl = api.device("mac"), api.device("wsl")
+    request_id = mac.send()
+    wsl.act(request_id, "claim")
+    question = new_id()
+    wsl.act(request_id, "messages", "question", message_id=question)
+    mac.inbox()
+    assert ui_read(api, request_id, question) == 0  # it is for mac, not the UI
+    mac.post(f"/requests/{request_id}/read", message_ids=[question])
+    assert mac.reply_kinds() == []
+    status, _ = edit_message(api, request_id, question, target={"audience": "human"})
+    assert status == 200
+    assert mac.reply_kinds() == []
+    assert web_unread(api, request_id) is True
+    status, _ = edit_message(api, request_id, question, target={"device": "mac"})
+    assert (status, mac.reply_kinds(), web_unread(api, request_id)) == (200, ["reply"], False)
+    # A message before the last one is a correction of the record.
+    wsl.act(request_id, "messages", "more", target={"audience": "human"})
+    assert edit_message(api, request_id, question, target={"device": "wsl"})[0] == 200
+    assert (mac.reply_kinds(), wsl.reply_kinds()) == ([], [])
+    assert web_unread(api, request_id) is True
+
+
+def test_edited_body_of_a_read_notice_stays_read(api, monkeypatch):
+    mac, wsl = api.device("mac"), api.device("wsl")
+    request_id = mac.send()
+    question = new_id()
+    wsl.act(request_id, "messages", "question", message_id=question)
+    original = store.partition
+
+    def read_in_between(request_id):
+        items = original(request_id)
+        monkeypatch.setattr(store, "partition", original)
+        mac.post(f"/requests/{request_id}/read", message_ids=[question])
+        return items
+
+    monkeypatch.setattr(store, "partition", read_in_between)
+    assert edit_message(api, request_id, question, body="changed")[0] == 200
+    assert mac.reply_kinds() == []
+    assert last_message(api, request_id)["body"] == "changed"
+
+
+def test_delete_message(api):
+    mac, wsl = api.device("mac"), api.device("wsl")
+    request_id = mac.send()
+    claim = new_id()
+    wsl.act(request_id, "claim", message_id=claim)
+    question, report = new_id(), new_id()
+    wsl.act(request_id, "messages", "question", message_id=question)
+    # The current claim cannot go: a resent claim is told by it.
+    status, payload = delete_message(api, request_id, claim)
+    assert (status, payload["error"]["code"]) == (409, "invalid_state")
+    status, payload = delete_message(api, request_id, question)
+    assert (status, payload["deleted"]) == (200, question)
+    assert payload["request"]["message_count"] == 1
+    assert kinds(api, request_id) == ["claimed"]
+    # Its notice goes with it, and the one before is not made unread again.
+    assert mac.reply_kinds() == []
+    assert api.ui("GET", f"/requests/{request_id}")[1]["notice_message_id"] is None
+    assert delete_message(api, request_id, question)[0] == 404
+    # Deleting a report does not take the state back.
+    wsl.act(request_id, "done", message_id=report)
+    assert delete_message(api, request_id, report)[0] == 200
+    assert status_of(api, request_id) == "done"
+    # A released claim is history and may go.
+    mac.act(request_id, "reopen")
+    wsl.act(request_id, "release")
+    assert delete_message(api, request_id, claim)[0] == 200
+    status, payload = api.ui("DELETE", message_path(request_id, new_id()), {"version": 0})
+    assert (status, payload["error"]["code"]) == (409, "version_conflict")
+
+
+def test_deleting_an_older_message_keeps_the_notice(api):
+    mac, wsl = api.device("mac"), api.device("wsl")
+    request_id = mac.send()
+    first, second = new_id(), new_id()
+    wsl.act(request_id, "messages", "one", message_id=first)
+    wsl.act(request_id, "messages", "two", message_id=second)
+    assert delete_message(api, request_id, first)[0] == 200
+    assert mac.inbox()["replies"][0]["messages"][0]["id"] == second
 
 
 def test_list_pages_across_statuses(api):

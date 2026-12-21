@@ -38,7 +38,10 @@ _SUMMARY = (
     "closed_at",
     "expires_at",
 )
-_MESSAGE = ("id", "kind", "author", "target", "not_before", "body", "created_at")
+_MESSAGE = ("id", "kind", "author", "target", "not_before", "body", "created_at", "edited_at")
+# Message kinds -> what an edit may change besides the body (see states.TAKES_TARGET/TIME).
+_TARGET_KINDS = (states.REPLY, "done", "declined", "released")
+_TIME_KINDS = (states.REPLY, "released")
 
 
 def _view(request: dict, *, body: bool = False) -> dict:
@@ -100,9 +103,12 @@ def detail(request_id: str) -> dict:
         raise _not_found()
     messages = [item for item in items if item["sk"].startswith("message#")]
     messages.sort(key=lambda message: (message["created_at"], message["id"]))
+    notice = next((item for item in items if item["sk"] == "notice"), None)
     return {
         "request": _view(meta, body=True),
         "messages": [{key: message.get(key) for key in _MESSAGE} for message in messages],
+        # The UI's source of what is unread: a deleted message breaks "the last one has it".
+        "notice_message_id": notice["message_id"] if notice else None,
     }
 
 
@@ -324,7 +330,11 @@ def write(
 
 
 def edit(request_id: str, version: int, changes: dict) -> dict:
-    """Change the title, body, target or time of an open request (web UI only)."""
+    """Change the title, body, target or time of a request (web UI only).
+
+    Any state may be edited, but the time only while the request is open. A new target of
+    a claimed or closed request changes neither the claimer nor who is told.
+    """
 
     if not changes:
         raise invalid("nothing to change: give title, body, target or not_before")
@@ -333,11 +343,11 @@ def edit(request_id: str, version: int, changes: dict) -> dict:
     for attempt in range(MAX_ATTEMPTS):
         request = _require(request_id)
         latest = _view(request, body=True)
-        if request["status"] != states.OPEN:
+        if "not_before" in changes and request["status"] != states.OPEN:
             raise ApiError(
                 409,
                 "invalid_state",
-                f"cannot edit: the request is {request['status']}",
+                f"cannot change not_before: the request is {request['status']}",
                 request=latest,
             )
         if request["version"] != version:
@@ -352,6 +362,120 @@ def edit(request_id: str, version: int, changes: dict) -> dict:
             _pause(attempt)
             continue
         return {"request": _view(changed, body=True)}
+    raise busy()
+
+
+def _thread(request_id: str, message_id: str, version: int) -> tuple[dict, list, dict | None]:
+    """The request, its messages in order and its notice, for changing one message."""
+
+    items = store.partition(request_id)
+    request = next((item for item in items if item["sk"] == "meta"), None)
+    if request is None or not store.is_live(request):
+        raise _not_found()
+    if request["version"] != version:
+        raise ApiError(
+            409, "version_conflict", "the request has changed", request=_view(request, body=True)
+        )
+    messages = sorted(
+        (item for item in items if item["sk"].startswith("message#")),
+        key=lambda message: (message["created_at"], message["id"]),
+    )
+    if not any(message["id"] == message_id for message in messages):
+        raise ApiError(404, "not_found", "no such message")
+    return request, messages, next((item for item in items if item["sk"] == "notice"), None)
+
+
+def _touched(request: dict) -> dict:
+    changed = dict(request)
+    changed["version"] = request["version"] + 1
+    changed["updated_at"] = store.timestamp()
+    return changed
+
+
+def edit_message(request_id: str, message_id: str, version: int, changes: dict) -> dict:
+    """Change the body, target or time of one message (web UI only). The state stays.
+
+    The notice follows: a new body of the notified message changes its preview, and a new
+    target or time of the last message notifies again (unread again). Other messages are
+    corrected in the record only.
+    """
+
+    if not changes:
+        raise invalid("nothing to change: give body, target or not_before")
+    if "device" in (changes.get("target") or {}):
+        devices.require_active(changes["target"]["device"])
+    for attempt in range(MAX_ATTEMPTS):
+        request, messages, notice = _thread(request_id, message_id, version)
+        message = next(message for message in messages if message["id"] == message_id)
+        kind = message["kind"]
+        if "target" in changes and kind not in _TARGET_KINDS:
+            raise invalid(f"target: cannot be given to a {kind} message")
+        if "not_before" in changes and kind not in _TIME_KINDS:
+            raise invalid(f"not_before: cannot be given to a {kind} message")
+        changed = _touched(request)
+        edited = message | changes
+        edited["edited_at"] = changed["updated_at"]
+        edited["expires_at"] = request.get("expires_at")
+        edited = {key: value for key, value in edited.items() if key not in ("pk", "sk")}
+        noticed = notice is not None and notice["message_id"] == message_id
+        readdress = ("target" in changes or "not_before" in changes) and kind != "released"
+        new_notice: dict | object | None = store.KEEP
+        notice_of = None
+        if readdress and messages[-1]["id"] == message_id:
+            # Readdressed: tell the new addressee, even if the old one has read it.
+            if edited.get("target") is None:
+                new_notice = None
+            else:
+                new_notice = {
+                    "request_id": request_id,
+                    "message_id": message_id,
+                    "kind": kind,
+                    "author": message["author"],
+                    "target": edited["target"],
+                    "exclude_branch": notice.get("exclude_branch") if noticed else None,
+                    "from": max(message["created_at"], edited.get("not_before") or ""),
+                    "preview": edited["body"][:PREVIEW_CHARS],
+                    "created_at": message["created_at"],
+                    "expires_at": request.get("expires_at"),
+                }
+        elif noticed and "body" in changes:
+            new_notice = {key: value for key, value in notice.items() if key not in ("pk", "sk")}
+            new_notice |= {"preview": edited["body"][:PREVIEW_CHARS]}
+            new_notice.pop("index_pk", None)
+            new_notice.pop("index_sk", None)
+            notice_of = message_id
+        try:
+            store.commit(request, changed, edited, new_notice, replace=True, notice_of=notice_of)
+        except store.Conflict:
+            _pause(attempt)
+            continue
+        return {
+            "request": _view(changed, body=True),
+            "message": {key: edited.get(key) for key in _MESSAGE},
+        }
+    raise busy()
+
+
+def delete_message(request_id: str, message_id: str, version: int) -> dict:
+    """Delete one message (web UI only). The state stays; a notice of it goes with it."""
+
+    for attempt in range(MAX_ATTEMPTS):
+        request, messages, notice = _thread(request_id, message_id, version)
+        message = next(message for message in messages if message["id"] == message_id)
+        if message["kind"] == "claimed" and request.get("claim_id") == message_id:
+            # ``write`` tells a resent claim from another one by this message.
+            raise ApiError(409, "invalid_state", "cannot delete the message of the current claim")
+        changed = _touched(request)
+        changed["message_count"] = request["message_count"] - 1
+        noticed = notice is not None and notice["message_id"] == message_id
+        try:
+            store.commit(
+                request, changed, notice=None if noticed else store.KEEP, remove=message_id
+            )
+        except store.Conflict:
+            _pause(attempt)
+            continue
+        return {"request": _view(changed, body=True), "deleted": message_id}
     raise busy()
 
 

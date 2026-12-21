@@ -121,9 +121,7 @@ def _read(call: Call) -> dict:
 
 
 def _edit(call: Call) -> dict:
-    version = call.body.get("version")
-    if type(version) is not int:
-        raise invalid("version: must be an integer")
+    version = _version(call)
     checks = {
         "title": validate.title,
         "body": lambda value: validate.text(value, "body"),
@@ -132,6 +130,31 @@ def _edit(call: Call) -> dict:
     }
     changes = {name: check(call.body[name]) for name, check in checks.items() if name in call.body}
     return mailbox.edit(call.arguments[0], version, changes)
+
+
+def _version(call: Call) -> int:
+    version = call.body.get("version")
+    if type(version) is not int:
+        raise invalid("version: must be an integer")
+    return version
+
+
+def _edit_message(call: Call) -> dict:
+    request_id, message_id = call.arguments
+    version = _version(call)
+    if "target" in call.body and call.body["target"] is None:
+        raise invalid("target: must be an object")  # {} would mean every environment
+    checks = {
+        "body": lambda value: validate.text(value, "body"),
+        "target": validate.target,
+        "not_before": validate.not_before,
+    }
+    changes = {name: check(call.body[name]) for name, check in checks.items() if name in call.body}
+    return mailbox.edit_message(request_id, message_id, version, changes)
+
+
+def _delete_message(call: Call) -> dict:
+    return mailbox.delete_message(*call.arguments, _version(call))
 
 
 def _device(operation: Callable[[str], dict]) -> Callable[[Call], dict]:
@@ -159,6 +182,8 @@ ROUTES: list[tuple[str, str, str, Callable[[Call], dict], bool]] = [
     ("ui", "GET", f"/requests/{_ID}", _detail, False),
     ("ui", "PATCH", f"/requests/{_ID}", _edit, False),
     ("ui", "DELETE", f"/requests/{_ID}", lambda call: mailbox.delete(*call.arguments), False),
+    ("ui", "PATCH", f"/requests/{_ID}/messages/{_ID}", _edit_message, False),
+    ("ui", "DELETE", f"/requests/{_ID}/messages/{_ID}", _delete_message, False),
     (
         "ui",
         "POST",
