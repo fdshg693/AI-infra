@@ -94,6 +94,7 @@ SETUP = {
 }
 ALLOWED = {
     ("open", "claim"): "claimed",
+    ("open", "done"): "done",
     ("open", "decline"): "declined",
     ("open", "cancel"): "cancelled",
     ("claimed", "release"): "open",
@@ -137,22 +138,31 @@ def test_report_needs_a_body(api):
     assert mac.act(request_id, "release", body="")[0] == 200
 
 
-def test_other_devices_cannot_act(api):
+def test_any_device_can_act(api):
+    """The target decides who is told, not who may act."""
+
     mac, wsl, win = api.device("mac"), api.device("wsl"), api.device("win")
     request_id = mac.send(device="wsl")
-    for action in ("claim", "decline"):
-        assert win.act(request_id, action)[0] == 403
-    assert wsl.act(request_id, "cancel")[0] == 403
-    assert wsl.act(request_id, "claim")[0] == 200
-    for action in ("release", "done", "decline"):
-        assert mac.act(request_id, action)[0] == 403
-    assert wsl.act(request_id, "done")[0] == 200
-    assert wsl.act(request_id, "reopen")[0] == 403
+    assert win.act(request_id, "claim")[0] == 200
+    assert wsl.act(request_id, "claim")[0] == 409  # a claim is a state, not a permission
+    for action in ("release", "claim", "done", "reopen", "decline", "reopen", "cancel"):
+        assert mac.act(request_id, action)[0] == 200, action
+    assert status_of(api, request_id) == "cancelled"
     assert api.ui("POST", f"/requests/{request_id}/claim", {"claim_id": new_id()})[0] == 404
-    # The web UI is the owner and may do the rest.
-    for action in ("reopen", "release", "decline", "reopen", "cancel"):
-        body = {"message_id": new_id(), "body": "x"}
-        assert api.ui("POST", f"/requests/{request_id}/{action}", body)[0] == 200
+    other = mac.send(device="wsl")
+    assert win.act(other, "done")[0] == 200  # straight from open, like the UI
+    assert last_message(api, other)["target"] == MAC
+
+
+def test_claim_outside_the_addressed_repository(api):
+    mac = api.device("mac")
+    elsewhere = api.device("wsl", origin=TOOLS)
+    request_id = mac.send(repo="fdshg693/AI")
+    claimer = elsewhere.act(request_id, "claim")[1]["request"]["claimer"]
+    # Recorded under the repository it was claimed from, which keeps showing it.
+    assert claimer["repo"] == "github.com/fdshg693/ai-tools"
+    assert elsewhere.inbox()["claimed"][0]["id"] == request_id
+    assert api.device("wsl").inbox()["claimed"] == []
 
 
 # --- races and resends ------------------------------------------------------------------
@@ -299,6 +309,14 @@ def test_same_branch_on_both_sides_is_shown(api):
     assert mac.reply_kinds() == ["reply"]
 
 
+def test_sender_closes_a_claim_of_another_worktree(api):
+    a, b = api.device("mac", branch="a"), api.device("mac", branch="b")
+    request_id = a.send()
+    b.act(request_id, "claim")
+    a.act(request_id, "done", "finished it myself")
+    assert (a.reply_kinds(), b.reply_kinds()) == ([], ["done"])
+
+
 def test_writer_on_a_third_branch_is_not_told(api):
     a, b = api.device("mac", branch="a"), api.device("mac", branch="b")
     request_id = a.send()
@@ -345,6 +363,12 @@ ASKED = {"repo": REPO}  # the target of the request itself
         ("ui", "ui", True, "messages", WSL),
         ("ui", "ui", False, "messages", ASKED),
         ("mac", "wsl", True, "done", MAC),
+        ("mac", "mac", True, "done", WSL),
+        ("mac", "win", True, "done", MAC),
+        ("mac", "win", False, "done", MAC),
+        ("mac", "mac", True, "decline", WSL),
+        ("mac", "win", True, "decline", MAC),
+        ("mac", "win", False, "decline", MAC),
         ("mac", "ui", True, "done", MAC),
         ("mac", "ui", False, "done", MAC),
         ("ui", "wsl", True, "done", HUMAN),
@@ -423,7 +447,6 @@ def test_audience_decides_who_is_told(api, audience):
 def test_human_completes_an_open_request(api):
     mac = api.device("mac")
     request_id = mac.send(device="mac", repo=AI, audience="human")
-    assert mac.act(request_id, "done")[0] == 409
     assert ui_act(api, request_id, "done")["status"] == "done"
     assert mac.reply_kinds() == ["done"]
     assert ui_act(api, request_id, "reopen")["status"] == "open"
@@ -459,7 +482,6 @@ def test_release_hands_over(api):
     assert (win.open_ids(), wsl.open_ids()) == ([], [request_id])
     assert mac.reply_kinds() == wsl.reply_kinds() == []
     assert last_message(api, request_id)["target"] == {"device": "wsl"}
-    assert win.act(request_id, "claim")[0] == 403
     wsl.act(request_id, "claim")
     wsl.act(request_id, "release")
     assert wsl.open_ids() == [request_id]  # without a target it stays
@@ -857,3 +879,56 @@ def test_too_large_body(api):
     mac = api.device("mac")
     body = json.dumps({"x": "a" * 300_000})
     assert api.raw("POST", "/api/device/inbox", body, mac.headers())[0] == 413
+
+
+# --- beyond this session ----------------------------------------------------------------
+
+
+def inbox_all(device):
+    status, payload = device.post("/inbox", scope="all")
+    assert status == 200, payload
+    assert payload["scope"] == "all"
+    return payload
+
+
+def test_inbox_of_every_environment(api, clock):
+    mac, wsl, win = api.device("mac"), api.device("wsl"), api.device("win")
+    waiting = mac.send(device="wsl")
+    claimed = mac.send(device="win")
+    win.act(claimed, "claim")
+    win.act(claimed, "messages", "question")
+    human = mac.send(audience="human")
+    held = mac.send(device="wsl", not_before=clock.later(3600))
+    assert mac.inbox()["scope"] == "session"
+    assert (mac.open_ids(), mac.inbox()["claimed"]) == ([], [])
+    found = inbox_all(mac)
+    assert [request["id"] for request in found["open"]] == [waiting]
+    assert [request["id"] for request in found["claimed"]] == [claimed]
+    assert [reply["request"]["id"] for reply in found["replies"]] == [claimed]
+    ui_act(api, claimed, "messages", target={"audience": "human"})
+    assert inbox_all(wsl)["replies"] == []  # a notice for a human is not shown
+    assert mac.post("/inbox", scope="everything")[0] == 400
+
+
+def test_forced_read(api, clock):
+    mac, wsl, win = api.device("mac"), api.device("wsl"), api.device("win")
+    request_id = mac.send(device="win")
+    win.act(request_id, "claim")
+    message_id = new_id()
+    win.act(request_id, "messages", "question", message_id=message_id)
+    path = f"/requests/{request_id}/read"
+    assert wsl.post(path, message_ids=[message_id])[1] == {"read": 0}
+    assert mac.reply_kinds() == ["reply"]
+    assert wsl.post(path, message_ids=[message_id], force=True)[1] == {"read": 1, "force": True}
+    assert mac.reply_kinds() == []
+    assert wsl.post(path, message_ids=[message_id], force="yes")[0] == 400
+    # A notice for a human stays the UI's.
+    message_id = new_id()
+    win.act(request_id, "messages", message_id=message_id, target={"audience": "human"})
+    assert wsl.post(path, message_ids=[message_id], force=True)[1]["read"] == 0
+    assert web_unread(api, request_id) is True
+    # Nor is anything read ahead of its time.
+    held = mac.send(device="win", not_before=clock.later(3600))
+    message_id = new_id()
+    win.act(held, "messages", message_id=message_id)
+    assert wsl.post(f"/requests/{held}/read", message_ids=[message_id], force=True)[1]["read"] == 0

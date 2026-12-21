@@ -101,12 +101,22 @@ def _write(call: Call) -> dict:
     )
 
 
+def _inbox(call: Call) -> dict:
+    scope = call.body.get("scope", "session")
+    if scope not in mailbox.INBOX_SCOPES:
+        raise invalid("scope: must be one of " + ", ".join(mailbox.INBOX_SCOPES))
+    return mailbox.inbox(call.actor, scope)
+
+
 def _read(call: Call) -> dict:
     ids = call.body.get("message_ids")
     if not isinstance(ids, list) or len(ids) > MAX_READ_IDS:
         raise invalid(f"message_ids: must be an array of at most {MAX_READ_IDS}")
+    force = call.body.get("force", False)
+    if type(force) is not bool:
+        raise invalid("force: must be true or false")
     return mailbox.mark_read(
-        call.actor, call.arguments[0], [validate.uuid(item, "message_ids") for item in ids]
+        call.actor, call.arguments[0], [validate.uuid(item, "message_ids") for item in ids], force
     )
 
 
@@ -132,7 +142,7 @@ _ID = r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
 _NAME = r"([a-z0-9-]+)"
 # (area, method, path, operation, needs the session). The area decides the authentication.
 ROUTES: list[tuple[str, str, str, Callable[[Call], dict], bool]] = [
-    ("device", "POST", "/inbox", lambda call: mailbox.inbox(call.actor), True),
+    ("device", "POST", "/inbox", _inbox, True),
     ("device", "GET", "/requests", _list, False),
     ("device", "POST", "/requests", _create, True),
     ("device", "GET", f"/requests/{_ID}", _detail, False),

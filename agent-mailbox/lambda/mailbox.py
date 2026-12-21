@@ -19,6 +19,8 @@ RETENTION_SECONDS = 90 * 86_400
 MAX_REPLIES = 200  # keeps a whole thread below the 6 MB response limit of Lambda
 MAX_ATTEMPTS = 6
 MAX_INBOX = 50
+INBOX_SCOPES = ("session", "all")
+INBOX_ALL = "all"
 
 _SUMMARY = (
     "id",
@@ -142,22 +144,36 @@ def listing(
     }
 
 
-def inbox(actor: Actor) -> dict:
-    """What a starting session should know, newest first. ``*_total`` counts what was cut."""
+def inbox(actor: Actor, scope: str = "session") -> dict:
+    """What a starting session should know, newest first. ``*_total`` counts what was cut.
+
+    ``scope`` ``all`` drops the matching against this session: every environment's
+    requests and replies, except those for a human. Held requests stay out either way.
+    """
 
     device, session, now = actor.device, actor.session, store.timestamp()
+    everything = scope == INBOX_ALL
 
     def is_waiting(request: dict) -> bool:
-        return request["status"] == states.OPEN and states.matches(
-            request["target"], device, session
-        )
+        if request["status"] != states.OPEN:
+            return False
+        if everything:
+            return not states.for_human(request["target"])
+        return states.matches(request["target"], device, session)
 
     def is_mine(request: dict) -> bool:
-        return (
-            request["status"] == states.CLAIMED
-            and request["claimer"]["device"] == device
-            and states.for_session(request["claimer"]["repo"], session)
+        return request["status"] == states.CLAIMED and (
+            everything
+            or (
+                request["claimer"]["device"] == device
+                and states.for_session(request["claimer"]["repo"], session)
+            )
         )
+
+    def is_told(notice: dict) -> bool:
+        if everything:
+            return not states.for_human(notice["target"])
+        return states.is_told(notice, device, session)
 
     def told_at(request: dict, notice: dict | None = None) -> str:
         times = [request["updated_at"], notice["from"] if notice else ""]
@@ -170,7 +186,7 @@ def inbox(actor: Actor) -> dict:
     notices = {
         notice["request_id"]: notice
         for notice in store.notices(human=False, now=now)
-        if states.is_told(notice, device, session)
+        if is_told(notice)
     }
     # The index lacks ``not_before`` and may lag behind, so everything is judged again.
     stored = store.get_requests([*open_ids, *claimed_ids, *notices])
@@ -197,7 +213,7 @@ def inbox(actor: Actor) -> dict:
             for request in replied
         ],
     }
-    result = {}
+    result: dict = {"scope": scope}
     for name, items in found.items():
         result[name] = items[:MAX_INBOX]
         result[f"{name}_total"] = len(items)
@@ -339,24 +355,29 @@ def edit(request_id: str, version: int, changes: dict) -> dict:
     raise busy()
 
 
-def mark_read(actor: Actor, request_id: str, message_ids: list[str]) -> dict:
+def mark_read(actor: Actor, request_id: str, message_ids: list[str], force: bool = False) -> dict:
     """Drop the notice if it is one of these messages and was due for this session (or the UI).
 
-    Looking at a request ahead of its time must not swallow the notice.
+    ``force`` reads a notice for an AI that was addressed to another session too. A notice
+    for a human stays the UI's. Looking at a request ahead of its time must not swallow it.
     """
 
     items = {item["sk"]: item for item in store.partition(request_id)}
     request, notice = items.get("meta"), items.get("notice")
+    result: dict = {"read": 0} | ({"force": True} if force else {})
     if request is None or notice is None or notice["message_id"] not in message_ids:
-        return {"read": 0}
+        return result
     now = store.timestamp()
     if actor.device is None:
         told = states.for_human(notice["target"])
     else:
-        told = states.is_told(notice, actor.device, actor.session)
+        if force:
+            told = not states.for_human(notice["target"])
+        else:
+            told = states.is_told(notice, actor.device, actor.session)
         told = told and not states.is_held(request, now)
     read = told and notice["from"] <= now and store.delete_notice(notice)
-    return {"read": int(read)}
+    return result | {"read": int(read)}
 
 
 def delete(request_id: str) -> dict:
