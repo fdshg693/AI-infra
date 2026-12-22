@@ -6,10 +6,12 @@ import {
   canDelete,
   deleteMessageText,
   editableFields,
+  groupAttention,
   linkify,
   listHash,
   messageToRead,
   omittedTargetText,
+  pageTitle,
   parseRoute,
   partyText,
   targetFrom,
@@ -37,12 +39,25 @@ test('ハッシュと画面', () => {
   assert.deepEqual(parseRoute('#/issues?status=closed'), { view: 'issues', status: 'closed' });
   assert.deepEqual(parseRoute('#/issues?status=x'), { view: 'issues', status: 'open' });
   assert.deepEqual(parseRoute('#/issues/new'), { view: 'createIssue' });
+  assert.deepEqual(parseRoute('#/human'), { view: 'human' });
   assert.deepEqual(parseRoute('#/new'), { view: 'create' });
   assert.deepEqual(parseRoute('#/devices'), { view: 'devices' });
   assert.deepEqual(parseRoute(''), { view: 'list', filter: {} });
   const filter = { status: 'open,claimed', repo: 'owner/name' };
   assert.deepEqual(parseRoute(listHash({ ...filter, device: ' ' })), { view: 'list', filter });
   assert.equal(listHash({}), '#/');
+});
+
+test('人間宛の件数と分け方', () => {
+  assert.equal(pageTitle(0), 'agent-mailbox');
+  assert.equal(pageTitle(3), '(3) agent-mailbox');
+  const both = { id: 'a', reasons: ['waiting', 'unread'] };
+  const unread = { id: 'b', reasons: ['unread'] };
+  const waiting = { id: 'c', reasons: ['waiting'] };
+  assert.deepEqual(groupAttention([both, unread, waiting]), {
+    waiting: [both, waiting],
+    unread: [unread],
+  });
 });
 
 test('リンクにするのは http(s) だけで、元の文字列は変えない', () => {

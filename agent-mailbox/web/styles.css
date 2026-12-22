@@ -340,3 +340,29 @@ dd {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.attention-tab {
+  font-weight: 700;
+  color: var(--warn);
+}
+#human-count {
+  margin-left: 4px;
+}
+.attention {
+  display: block;
+  padding: 10px 16px;
+  font-weight: 600;
+  color: var(--warn);
+  border: 1px solid currentColor;
+  border-radius: 10px;
+}
+.sections {
+  display: grid;
+  gap: 24px;
+}
+.sections > p {
+  margin: 0;
+}
+.group {
+  display: grid;
+  gap: 8px;
+}

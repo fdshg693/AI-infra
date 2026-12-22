@@ -86,6 +86,8 @@
 - メッセージを消せるか・どの項目を編集できるかは `js/logic.js` の `canDelete` と `editableFields`。`lambda/mailbox.py` の規則（現在の着手は消せない、`_TARGET_KINDS`・`_TIME_KINDS`）を変えたらここも直す。
 - メッセージの編集は、変えた項目だけを送る。宛先か時刻を送ると、値が同じでも知らせ直しになる。
 - 開いたら既読にするメッセージは、詳細の `notice_message_id` で決める（`messageToRead`）。最後のメッセージから推定しない。
+- 「人間宛」（対応待ち・未読）の判定の正本は `lambda/mailbox.py` の `attention`。タブ・件数・ホームの案内は、`js/main.js` が取った 1 つの応答だけを使う。`js/logic.js` の `waitingFor`・`messageToRead` と食い違わせない。
+- 画面を移らずに依頼を変える操作を足したら、`changed()` を呼んで人間宛の件数を取り直す。
 
 ## 実機での確認
 

@@ -223,6 +223,36 @@ def summaries(actor: Actor, request_ids: list[str]) -> list[dict]:
     return page
 
 
+def attention() -> dict:
+    """What the human has to look at, latest change first (web UI only).
+
+    ``waiting``: for a human, open and due; reading does not end it. ``unread``: a notice
+    for a human, whatever the state of its request. One entry even if both apply.
+    """
+
+    now = store.timestamp()
+
+    def is_waiting(request: dict) -> bool:
+        return (
+            request["status"] == states.OPEN
+            and states.for_human(request["target"])
+            and not states.is_held(request, now)
+        )
+
+    # The index lacks ``not_before``, so ``is_waiting`` judges the stored request.
+    candidates = [
+        item["id"] for item in store.by_status(states.OPEN) if states.for_human(item["target"])
+    ]
+    unread = {notice["request_id"] for notice in store.notices(human=True, now=now)}
+    found = []
+    for request in store.get_requests([*candidates, *unread]).values():
+        judged = {"waiting": is_waiting(request), "unread": request["id"] in unread}
+        if reasons := [name for name, applies in judged.items() if applies]:
+            found.append(_view(request) | {"unread": judged["unread"], "reasons": reasons})
+    found.sort(key=lambda request: (request["updated_at"], request["id"]), reverse=True)
+    return {"requests": found, "count": len(found)}
+
+
 def inbox(actor: Actor, scope: str = "session") -> dict:
     """What a starting session should know, newest first. ``*_total`` counts what was cut.
 

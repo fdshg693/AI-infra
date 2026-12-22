@@ -79,6 +79,10 @@ export class Api {
   list(query) {
     return this.call('GET', `/requests?${new URLSearchParams(query)}`);
   }
+  /** 人間が対応する依頼。`{requests, count}` で、各依頼に `reasons` が付く。 */
+  attention() {
+    return this.call('GET', '/attention');
+  }
   detail(id) {
     return this.call('GET', `/requests/${id}`);
   }

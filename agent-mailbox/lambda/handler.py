@@ -229,6 +229,7 @@ ROUTES: list[tuple[str, str, str, Callable[[Call], dict], bool]] = [
     ("device", "POST", "/issues", _create_issue, True),
     ("device", "GET", f"/issues/{_ID}", _issue_detail, False),
     ("device", "PATCH", f"/issues/{_ID}", _edit_issue, True),
+    ("ui", "GET", "/attention", lambda call: mailbox.attention(), False),
     ("ui", "GET", "/requests", _list, False),
     ("ui", "POST", "/requests", _create, False),
     ("ui", "GET", f"/requests/{_ID}", _detail, False),

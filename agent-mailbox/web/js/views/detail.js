@@ -24,7 +24,7 @@ import {
 } from '../logic.js';
 import { issueField, requestFields, targetFields, timeField } from './form.js';
 
-export function detailView({ api, root, alive, go, report, route }) {
+export function detailView({ api, root, alive, go, report, route, changed }) {
   const { id } = route;
   const head = h('section', { class: 'card' }, h('p', { class: 'muted' }, '読み込み中…'));
   const issueCard = h('section', { class: 'card', hidden: true });
@@ -85,6 +85,7 @@ export function detailView({ api, root, alive, go, report, route }) {
     const result = await api.markRead(id, [item.id]);
     // 時刻付きで 0 件なら、サーバーの時計ではまだ時刻前かもしれない。次の取り直しで送り直す
     if (result.read || !item.not_before) readIds.add(item.id);
+    if (result.read) changed();
   }
 
   function renderHead() {
@@ -247,6 +248,7 @@ export function detailView({ api, root, alive, go, report, route }) {
     if (!confirm(deleteMessageText(item.kind))) return;
     whileDisabled(cards.get(item.id).element, async () => {
       await api.removeMessage(id, item.id, request.version);
+      changed();
       if (alive()) await load();
     }).catch(async (error) => {
       // 最新を出してから知らせる。取り直しでカードが変わるので、置き場所はその後に決める
@@ -296,10 +298,11 @@ export function detailView({ api, root, alive, go, report, route }) {
         onsubmit: (event) => {
           event.preventDefault();
           notice.replaceChildren();
-          const changed = changes();
-          if (!Object.keys(changed).length) return close();
-          whileDisabled(form, () => api.editMessage(id, base.id, { version, ...changed })).then(
+          const edited = changes();
+          if (!Object.keys(edited).length) return close();
+          whileDisabled(form, () => api.editMessage(id, base.id, { version, ...edited })).then(
             () => {
+              changed();
               if (!alive()) return;
               editingMessages.delete(base.id);
               readIds.delete(base.id); // 知らせ直しになっていれば、もう一度既読にする
@@ -391,6 +394,7 @@ export function detailView({ api, root, alive, go, report, route }) {
         ...extra,
       });
       ids.sent();
+      changed();
       addressing.clear(extra);
       if (text.value.trim() === body) text.value = '';
       if (alive()) await load();
@@ -431,6 +435,7 @@ export function detailView({ api, root, alive, go, report, route }) {
           notice.replaceChildren();
           whileDisabled(form, () => api.edit(id, { version, ...fields.read() })).then(
             () => {
+              changed();
               if (!alive()) return;
               editing = false;
               load();

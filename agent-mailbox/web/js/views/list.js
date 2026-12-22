@@ -17,7 +17,10 @@ export function listView({ api, root, alive, go, report, route }) {
     report,
   });
 
+  const notice = h('div');
+
   root.replaceChildren(
+    notice,
     h(
       'div',
       { class: 'heading' },
@@ -63,8 +66,16 @@ export function listView({ api, root, alive, go, report, route }) {
     );
   }
 
+  function attention({ count }) {
+    notice.replaceChildren(
+      ...(count
+        ? [h('a', { class: 'attention', href: '#/human' }, `人間宛の依頼が ${count} 件あります`)]
+        : []),
+    );
+  }
+
   load();
-  return { refresh: () => load() };
+  return { refresh: () => load(), attention };
 }
 
 /** 「さらに読み込む」付きの一覧。`fetchPage` は `{items, next_cursor}` を返す。 */

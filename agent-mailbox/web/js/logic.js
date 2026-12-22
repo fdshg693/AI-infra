@@ -91,6 +91,7 @@ export function parseRoute(hash) {
   const issue = path.match(/^\/i\/([0-9a-f-]{36})$/);
   if (issue) return { view: 'issue', id: issue[1] };
   if (path === '/issues/new') return { view: 'createIssue' };
+  if (path === '/human') return { view: 'human' };
   if (path === '/new') return { view: 'create' };
   if (path === '/devices') return { view: 'devices' };
   const params = new URLSearchParams(query);
@@ -186,6 +187,18 @@ export function waitingFor(request, now = new Date()) {
   if (request.status !== 'open') return null;
   if (isFuture(request.not_before, now)) return 'time';
   return request.target.audience === 'human' ? 'human' : null;
+}
+
+/** 人間宛の件数を付けた、ブラウザのタブの名前。 */
+export const pageTitle = (count) => (count ? `(${count}) agent-mailbox` : 'agent-mailbox');
+
+/** 人間宛のタブの分け方。件数と合うよう、両方に当たる依頼は「対応待ち」にだけ出す。 */
+export function groupAttention(requests) {
+  const isWaiting = (request) => request.reasons.includes('waiting');
+  return {
+    waiting: requests.filter(isWaiting),
+    unread: requests.filter((request) => !isWaiting(request)),
+  };
 }
 
 /** 開いたら既読になるメッセージ。`noticeId` は、サーバーが返す、通知の付いているメッセージ。 */

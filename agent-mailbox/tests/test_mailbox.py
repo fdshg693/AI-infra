@@ -1086,3 +1086,50 @@ def test_forced_read(api, clock):
     message_id = new_id()
     win.act(held, "messages", message_id=message_id)
     assert wsl.post(f"/requests/{held}/read", message_ids=[message_id], force=True)[1]["read"] == 0
+
+
+# --- what the human has to look at ------------------------------------------------------
+
+
+def attention(api):
+    status, payload = api.ui("GET", "/attention")
+    assert status == 200, payload
+    assert payload["count"] == len(payload["requests"])
+    return [(request["id"], request["reasons"]) for request in payload["requests"]]
+
+
+def test_attention_waiting(api, clock):
+    mac = api.device("mac")
+    mac.send()
+    mac.send(audience="ai")
+    held = mac.send(audience="human", not_before=clock.later(3600))
+    closed, claimed = mac.send(audience="human"), mac.send(audience="human")
+    ui_act(api, closed, "done")
+    mac.act(claimed, "claim")
+    waiting = mac.send(audience="human")
+    assert attention(api) == [(waiting, ["waiting"])]
+    clock.sleep(3601)
+    assert attention(api) == [(waiting, ["waiting"]), (held, ["waiting"])]
+
+
+def test_attention_unread(api):
+    mac = api.device("mac")
+    finished = web_send(api, target={"device": "mac"})
+    mac.act(finished, "claim")
+    mac.act(finished, "done", "result")
+    answered = web_send(api)
+    ui_act(api, answered, "messages", target={"device": "mac"})  # told to an AI only
+    both = mac.send(audience="human")
+    mac.act(both, "messages", "hurry", target={"audience": "human"})
+    assert attention(api) == [(both, ["waiting", "unread"]), (finished, ["unread"])]
+    request = api.ui("GET", "/attention")[1]["requests"][0]
+    assert (request["unread"], request["title"], "body" in request) == (True, "title", False)
+    for request_id in (both, finished):
+        assert ui_read(api, request_id, last_message(api, request_id)["id"]) == 1
+    assert attention(api) == [(both, ["waiting"])]  # reading does not answer it
+    ui_act(api, both, "done")
+    assert attention(api) == []
+
+
+def test_attention_is_not_for_devices(api):
+    assert api.device("mac").get("/attention")[0] == 404

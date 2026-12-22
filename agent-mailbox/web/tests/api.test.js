@@ -77,6 +77,13 @@ test('イシューの削除は、残りが無くなるまで続ける', async ()
   await assert.rejects(stuck.api.removeIssue('i'), /もう一度削除/);
 });
 
+test('人間宛の依頼を取る', async () => {
+  const { api, sent } = fakeApi({ body: { requests: [], count: 0 } });
+  assert.deepEqual(await api.attention(), { requests: [], count: 0 });
+  assert.equal(sent[0].url, '/api/ui/attention');
+  assert.equal(sent[0].method, 'GET');
+});
+
 test('409 はイシューでも最新の内容を持つ', async () => {
   const { api } = fakeApi(refusal(409, 'version_conflict', { issue: { version: 3 } }));
   await assert.rejects(api.editIssue('i', {}), (error) => error.latest.version === 3);
