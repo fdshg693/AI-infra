@@ -12,7 +12,7 @@ CLI・受信フック ──── 端末トークン ────────�
 
 | リソース                 | 名前・設定                                                                                       |
 | ------------------------ | ------------------------------------------------------------------------------------------------ |
-| DynamoDB テーブル        | `agent-mailbox`（オンデマンド、索引 `lookup`）。閉じた依頼は 90 日で消える                       |
+| DynamoDB テーブル        | `agent-mailbox`（オンデマンド、索引 `lookup`）。閉じた依頼は 90 日で消える。イシューは消えない   |
 | Lambda                   | `agent-mailbox-api`（Python 3.14・arm64・256 MB・10 秒）                                         |
 | HTTP API                 | `agent-mailbox`。毎秒 1 件・バースト 20 件に制限                                                 |
 | CloudFront・S3           | 入口の URL。`/api/*` はキャッシュしない。バケットは非公開                                        |
@@ -56,15 +56,21 @@ just user-create  # Web UI のユーザーを作る（初回だけ。仮パス�
 
 `just info` の `url` を開いてログインする。初回は、`just user-create` で届いた仮パスワードを 3 日以内に使い、新しいパスワードと認証アプリ（TOTP）を設定する。
 
-| 画面 | できること                                                                       |
-| ---- | -------------------------------------------------------------------------------- |
-| 依頼 | 一覧（状態・リポジトリ・端末で絞り込み）と未読の表示、新しい依頼の作成           |
-| 詳細 | やり取りの閲覧と返信、未着手の依頼の編集、解放・完了・却下・取り消し・再開、削除 |
-| 端末 | 登録・再発行（トークンは 1 回だけ表示）・失効、最終利用日時                      |
+| 画面     | できること                                                                                                                    |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| 依頼     | 一覧（状態・リポジトリ・端末で絞り込み）と未読の表示、新しい依頼の作成（イシューも選べる）                                    |
+| 詳細     | やり取りの閲覧と返信、依頼の編集・削除、メッセージ 1 件ずつの編集・削除、解放・完了・却下・取り消し・再開、イシューの付け替え |
+| 人間宛   | 人間宛の「対応待ち」と「未読」だけの一覧                                                                                      |
+| イシュー | 依頼を束ねるイシューの一覧・作成・編集・閉じる・再開・削除と、属する依頼の一覧                                                |
+| 端末     | 登録・再発行（トークンは 1 回だけ表示）・失効、最終利用日時                                                                   |
 
 - 依頼には、宛先の種別（人間・AI）と受信可能時刻を付けられる。人間宛で未着手のものに「対応待ち」、時刻前のものに「受信待ち」と出る。「対応待ち」は読んでも消えないので、「完了にする」か「却下する」で閉じる。
 - 返信・完了・却下・解放では宛先を、返信と解放では受信可能時刻も指定できる。省いたときの届け先は、入力欄の下に出る。
-- 「未読」は、最後のメッセージが人間宛で、まだ開いていないもの。
+- 「未読」は、人間宛の通知の付いたメッセージがあり、まだ開いていないもの。通知は 1 依頼に 1 件で、新しいメッセージが付くと置き換わる。
+- 人間宛の「対応待ち」と「未読」の件数は、どの画面でも「人間宛」のタブとブラウザのタブ名に出る。依頼の一覧の上にも案内が出る。
+- 依頼は、どの状態でも編集できる。受信可能時刻だけは未着手のときに限る。着手後に宛先を変えても、着手者と通知は変わらない。
+- メッセージを編集・削除しても、依頼の状態は戻らない。最後のメッセージの宛先か時刻を変えると、知らせ直す。現在の着手のメッセージは消せない。
+- 1 つの依頼が属するイシューは 0 か 1。イシューの状態は依頼と連動しない。イシューを削除しても、属する依頼は残る。
 - 新着は、画面を開いたとき・戻ったとき・「更新」を押したときに取り直す。通知はしない。
 - ログインはタブごとで、タブを閉じると消える。最初のログインから 30 日で必ずログインし直しになる。
 - `web/` はビルドなしの静的ファイル。`just web-deploy` が、接続先を書いた `config.json` と一緒に上げ、消したファイルはバケットからも消す。
@@ -97,7 +103,7 @@ just device-revoke <端末名>    # 失効させる
 
 応答は通常 0.2〜0.3 秒、しばらく使っていないときの初回は 1.2〜1.5 秒（日本から、接続の確立を含む）。
 
-本文は UTF-8 の JSON。ID（依頼・メッセージ）は呼び出す側が小文字の UUID で作り、応答を失ったら同じ ID で送り直す。
+本文は UTF-8 の JSON。ID（依頼・メッセージ・イシュー）は呼び出す側が小文字の UUID で作り、応答を失ったら同じ ID で送り直す。
 
 ### 端末用 `/api/device`
 
@@ -125,19 +131,29 @@ CLI は `User-Agent: agent-mailbox/<X.Y.Z>` で版を申告する。最低版よ
 | `X-Agent-Mailbox-Minimum-Cli`     | 最低版。これより古い CLI は断る                           |
 | `X-Agent-Mailbox-Recommended-Cli` | 推奨版。これより古くても処理する。更新を促すのは CLI の側 |
 
-| 経路                                                 | 本文（`session` 以外）                                                  |
-| ---------------------------------------------------- | ----------------------------------------------------------------------- |
-| `POST /inbox`                                        | なし。`open`・`claimed`・`replies` と、それぞれの `_total`              |
-| `GET /requests?status=&repo=&device=&limit=&cursor=` | —                                                                       |
-| `POST /requests`                                     | `id`・`title`・`body`・`target`・`not_before`（任意）                   |
-| `GET /requests/{id}`                                 | —（`request` と `messages`）                                            |
-| `POST /requests/{id}/claim`                          | `claim_id`                                                              |
-| `POST /requests/{id}/messages`                       | `message_id`・`body`（必須）・`target`・`not_before`（任意）            |
-| `POST /requests/{id}/{done,decline}`                 | `message_id`・`body`（必須）・`target`（任意）                          |
-| `POST /requests/{id}/release`                        | `message_id`・`body`・`target`・`not_before`（`message_id` 以外は任意） |
-| `POST /requests/{id}/{cancel,reopen}`                | `message_id`・`body`（任意）                                            |
-| `POST /requests/{id}/read`                           | `message_ids`（表示したもの）                                           |
+| 経路                                                 | 本文（`session` 以外）                                                                                    |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `POST /inbox`                                        | `scope`（任意。`session` か `all`）。応答は `scope`・`open`・`claimed`・`replies` と、それぞれの `_total` |
+| `GET /requests?status=&repo=&device=&limit=&cursor=` | —                                                                                                         |
+| `POST /requests`                                     | `id`・`title`・`body`・`target`・`not_before`・`issue_id`（`target` 以降は任意）                          |
+| `GET /requests/{id}`                                 | —（`request`・`messages`・`notice_message_id`）                                                           |
+| `POST /requests/{id}/claim`                          | `claim_id`                                                                                                |
+| `POST /requests/{id}/messages`                       | `message_id`・`body`（必須）・`target`・`not_before`（任意）                                              |
+| `POST /requests/{id}/{done,decline}`                 | `message_id`・`body`（必須）・`target`（任意）                                                            |
+| `POST /requests/{id}/release`                        | `message_id`・`body`・`target`・`not_before`（`message_id` 以外は任意）                                   |
+| `POST /requests/{id}/{cancel,reopen}`                | `message_id`・`body`（任意）                                                                              |
+| `POST /requests/{id}/read`                           | `message_ids`（表示したもの）・`force`（任意）                                                            |
+| `POST /requests/{id}/issue`                          | `issue_id`（必須。`null` で外す）                                                                         |
+| `GET /issues?status=&limit=&cursor=`                 | —                                                                                                         |
+| `POST /issues`                                       | `id`・`title`・`body`（任意）                                                                             |
+| `GET /issues/{id}`                                   | —（`issue` と、属する依頼の `requests`）                                                                  |
+| `PATCH /issues/{id}`                                 | `version` と、変える `title`・`body`・`status`（`open` か `closed`）                                      |
 
+- どの操作も、どの端末からでもできる。宛先は知らせる範囲を決めるだけで、断るのは状態が合わないときだけ。`claim` は `open`、`release` は `claimed`、`done`・`decline`・`cancel` は `open` か `claimed`、`reopen` は `done` か `declined` の依頼にできる。
+- `inbox` の `scope` を省くと `session` で、宛先がそのセッションに合うものだけを返す。`all` は、人間宛を除く全環境の分を返す。どちらも、受信可能時刻の前のものは出さない。
+- `read` は、そのセッションに宛てた通知だけを既読にする。`force: true` を付けると、ほかの環境に宛てた AI 宛の通知も既読にする。人間宛の通知は、端末からは既読にできない。応答は、既読にした件数の `read`。
+- 依頼の `issue_id` は、属するイシュー（無ければ `null`）。別のイシューに属する依頼を入れると、移る。削除の途中のイシューを指すことがあり、そのイシューを読むと 404 になる。
+- `notice_message_id` は、未読の通知が付いたメッセージ（無ければ `null`）。
 - `target` は `{repo, device, branch, audience}` で、どれも任意。`audience` は `human`（Web UI にだけ知らせる）か `ai`。`{}` は「どの環境でも」になるので、省くときは `target` ごと送らない。
 - `not_before` は、AI に知らせ始める時刻（時差付きの ISO 8601）。それまで `inbox` に出さないが、ほかの操作はできる。
 - 返信は、最後のメッセージの宛先にだけ届く。`target` を省くと、依頼元に届く。依頼元が書いたときは、着手者（いなければ依頼の宛先）に届く。
@@ -147,30 +163,38 @@ CLI は `User-Agent: agent-mailbox/<X.Y.Z>` で版を申告する。最低版よ
 
 ### Web UI 用 `/api/ui`
 
-上のうち `inbox` と `claim` を除いたもの（`session` は不要）に、次を足す。`done` は未着手の依頼にも使える。一覧の各依頼には、人間宛の未読の返信があるかを示す `unread` が付く。
+上のうち `inbox` と `claim` を除いたもの（`session` は不要）に、次を足す。`read` は人間宛の通知を既読にし、`force` は効かない。一覧の各依頼には、人間宛の未読の返信があるかを示す `unread` が付く。
 
 | 経路                                                        | 本文                                                                                                           |
 | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `PATCH /requests/{id}`                                      | `version` と、変える `title`・`body`・`target`・`not_before`（`open` だけ。`not_before` は `null` で「すぐ」） |
+| `GET /attention`                                            | —（`requests` と `count`）                                                                                     |
+| `PATCH /requests/{id}`                                      | `version` と、変える `title`・`body`・`target`・`not_before`（`not_before` は `open` だけ。`null` で「すぐ」） |
 | `DELETE /requests/{id}`                                     | —                                                                                                              |
+| `PATCH /requests/{id}/messages/{message_id}`                | `version` と、変える `body`・`target`・`not_before`（`not_before` は `null` で「すぐ」）                       |
+| `DELETE /requests/{id}/messages/{message_id}`               | `version`                                                                                                      |
+| `DELETE /issues/{id}`                                       | —（`deleted` と `remaining`）                                                                                  |
 | `GET /devices`・`POST /devices`                             | 登録は `name`。応答の `token` は 1 回だけ                                                                      |
 | `POST /devices/{name}/token`・`POST /devices/{name}/revoke` | —                                                                                                              |
+
+- `attention` は、人間が見るべき依頼をすべて返す。各依頼の `reasons` は、`waiting`（人間宛で未着手。受信可能時刻の前は除く）と `unread`（人間宛の未読の通知がある。依頼の状態は問わない）の片方か両方。
+- メッセージの編集・削除の `version` は、依頼の `version`。編集すると、メッセージに `edited_at` が付く。`target` を変えられるのは返信・完了・却下・解放、`not_before` は返信と解放だけ。
+- イシューの削除の `remaining` は、時間切れでまだ外せていない依頼の件数。0 になるまで、同じ削除をもう一度呼ぶ。
 
 ### エラー
 
 本文は `{"error": {"code", "message"}}`。流量制限（429）など API Gateway が返すものは形が違う。
 
-| ステータス | `code`                                                                                                                                                                        |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400・413   | `invalid`・`unknown_device`（宛先の端末が無い）・`too_large`                                                                                                                  |
-| 401        | `unauthorized`                                                                                                                                                                |
-| 403        | `device_mismatch`（トークンと端末名が違う）・`not_allowed`                                                                                                                    |
-| 404・405   | `not_found`・`method_not_allowed`                                                                                                                                             |
-| 409        | `already_claimed`（`claimer`・`maybe_self` 付き）・`invalid_state`・`version_conflict`（最新の `request` 付き）・`claim_ended`・`id_conflict`・`thread_full`・`device_exists` |
-| 426        | `cli_outdated`（CLI が最低版より古い。`message` に更新方法）                                                                                                                  |
-| 500・503   | `internal`・`busy`。同じ ID で送り直してよい                                                                                                                                  |
+| ステータス | `code`                                                                                                                                                                                                 |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 400・413   | `invalid`・`unknown_device`（宛先の端末が無い）・`too_large`                                                                                                                                           |
+| 401        | `unauthorized`                                                                                                                                                                                         |
+| 403        | `device_mismatch`（トークンと端末名が違う）                                                                                                                                                            |
+| 404・405   | `not_found`・`method_not_allowed`                                                                                                                                                                      |
+| 409        | `already_claimed`（`claimer`・`maybe_self` 付き）・`invalid_state`・`version_conflict`（最新の `request` か `issue` 付き）・`claim_ended`・`id_conflict`・`thread_full`・`issue_full`・`device_exists` |
+| 426        | `cli_outdated`（CLI が最低版より古い。`message` に更新方法）                                                                                                                                           |
+| 500・503   | `internal`・`busy`。同じ ID で送り直してよい                                                                                                                                                           |
 
-件名は 200 文字、本文は 1 件 20 KB、返信は 1 依頼 200 件まで。
+件名は 200 文字、本文は 1 件 20 KB、返信は 1 依頼 200 件、依頼は 1 イシュー 200 件まで。
 
 ## 削除
 
