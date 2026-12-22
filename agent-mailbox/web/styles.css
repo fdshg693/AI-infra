@@ -149,6 +149,11 @@ button.danger {
   color: var(--error);
   border-color: currentColor;
 }
+.message-actions button {
+  min-height: 32px;
+  padding: 2px 10px;
+  font-size: 0.85rem;
+}
 button:disabled {
   opacity: 0.5;
   cursor: default;
@@ -330,4 +335,8 @@ dd {
 }
 #banner p {
   margin: 0;
+}
+.issue-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }

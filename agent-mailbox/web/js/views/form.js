@@ -76,7 +76,37 @@ export function timeField(initial) {
   };
 }
 
-export function requestFields(initial, devices) {
+const ISSUE_LIMIT = 100;
+
+/** 依頼を入れるイシュー。`current` は今のイシューで、閉じていても選べるように残す。 */
+export function issueField(api, current = null) {
+  const select = h('select', { name: 'issue' }, h('option', { value: '' }, 'なし'));
+  const add = ({ id, title }) => select.append(h('option', { value: id }, title));
+  if (current) {
+    add(current);
+    select.value = current.id;
+  }
+  const hint = h('small', {});
+  api.issues({ status: 'open', limit: ISSUE_LIMIT }).then(
+    (page) => {
+      page.issues.filter((issue) => issue.id !== current?.id).forEach(add);
+      if (page.next_cursor) {
+        hint.textContent = `更新の新しい ${ISSUE_LIMIT} 件だけを出しています。`;
+      }
+    },
+    () => {
+      hint.textContent = 'イシューの一覧を取得できませんでした。';
+    },
+  );
+  return {
+    elements: [field('イシュー（任意）', select), hint],
+    focus: () => select.focus(),
+    read: () => select.value || null,
+  };
+}
+
+/** 受信可能時刻を変えられないときは `withTime` を false にするか、後から `dropTime` を呼ぶ。 */
+export function requestFields(initial, devices, { withTime = true } = {}) {
   const title = h('input', { name: 'title', required: true, maxlength: 200, autocomplete: 'off' });
   const body = h('textarea', { name: 'body', required: true, rows: 10 });
   const target = targetFields(
@@ -84,7 +114,7 @@ export function requestFields(initial, devices) {
     devices,
     '宛先（すべて任意。空ならどの環境でも受けられます）',
   );
-  const notBefore = timeField(initial.not_before);
+  let notBefore = withTime ? timeField(initial.not_before) : null;
   title.value = initial.title ?? '';
   body.value = initial.body ?? '';
 
@@ -93,14 +123,18 @@ export function requestFields(initial, devices) {
       field('件名', title),
       field('本文', body, '受け手は会話を知りません。目的・対象のブランチ・期待する結果を書いてください。'),
       target.element,
-      notBefore.element,
+      notBefore?.element,
     ],
     focus: () => title.focus(),
+    dropTime: () => {
+      notBefore?.element.remove();
+      notBefore = null;
+    },
     read: () => ({
       title: title.value.trim(),
       body: body.value.trim(),
       target: target.read(),
-      not_before: notBefore.read(),
+      ...(notBefore && { not_before: notBefore.read() }),
     }),
   };
 }

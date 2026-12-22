@@ -8,6 +8,7 @@ const MESSAGES = {
   not_found: '見つかりません。削除されたか、期限が切れています。',
   version_conflict: 'ほかから更新されました。',
   id_conflict: '同じ ID がすでに使われています。画面を開き直してください。',
+  issue_full: 'このイシューの依頼は上限に達しています。別のイシューを選んでください。',
   thread_full: '返信の上限に達しました。新しい依頼を作ってください。',
   device_exists: 'その端末名は登録済みです。トークンを再発行してください。',
   busy: '更新が重なりました。もう一度お試しください。',
@@ -27,7 +28,7 @@ export class ApiError extends Error {
     );
     this.status = status;
     this.code = code;
-    this.latest = payload?.request ?? null;
+    this.latest = payload?.request ?? payload?.issue ?? null;
   }
 }
 
@@ -89,6 +90,44 @@ export class Api {
   }
   remove(id) {
     return this.call('DELETE', `/requests/${id}`);
+  }
+  editMessage(id, messageId, changes) {
+    return this.call('PATCH', `/requests/${id}/messages/${messageId}`, changes, { unsafe: true });
+  }
+  removeMessage(id, messageId, version) {
+    return this.call(
+      'DELETE',
+      `/requests/${id}/messages/${messageId}`,
+      { version },
+      { unsafe: true },
+    );
+  }
+  /** issueId が null なら、イシューから外す。 */
+  setIssue(id, issueId) {
+    return this.call('POST', `/requests/${id}/issue`, { issue_id: issueId }, { unsafe: true });
+  }
+  issues(query) {
+    return this.call('GET', `/issues?${new URLSearchParams(query)}`);
+  }
+  issue(id) {
+    return this.call('GET', `/issues/${id}`);
+  }
+  createIssue(issue) {
+    return this.call('POST', '/issues', issue);
+  }
+  editIssue(id, changes) {
+    return this.call('PATCH', `/issues/${id}`, changes, { unsafe: true });
+  }
+  /** サーバーは時間で打ち切るので、依頼がすべて外れるまで同じ削除を繰り返す。 */
+  async removeIssue(id) {
+    for (let before = Infinity; ; ) {
+      const { remaining } = await this.call('DELETE', `/issues/${id}`);
+      if (!remaining) return;
+      if (remaining >= before) {
+        throw new Error('一部の依頼をイシューから外せませんでした。もう一度削除してください。');
+      }
+      before = remaining;
+    }
   }
   /** action は messages（返信）か、状態を変える操作の名前。 */
   write(id, action, message) {

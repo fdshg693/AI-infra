@@ -18,6 +18,8 @@ export const KIND_LABELS = {
   reopened: '再開',
 };
 
+export const ISSUE_STATUS_LABELS = { open: '開いている', closed: '閉じた' };
+
 export const AUDIENCE_LABELS = { human: '人間', ai: 'AI' };
 
 export const REPLY = {
@@ -56,16 +58,46 @@ const ACTIONS = [
 
 export const actionsFor = (status) => ACTIONS.filter((action) => action.from.includes(status));
 
+// lambda/mailbox.py の _TARGET_KINDS と _TIME_KINDS
+const TARGET_KINDS = ['reply', 'done', 'declined', 'released'];
+const TIME_KINDS = ['reply', 'released'];
+
+/** メッセージの編集で、本文のほかに変えられる項目。 */
+export const editableFields = (kind) => ({
+  target: TARGET_KINDS.includes(kind),
+  time: TIME_KINDS.includes(kind),
+});
+
+/** 現在の着手のメッセージは消せない。着手者がいれば、最後の「着手」がそれ。 */
+export function canDelete(message, messages, request) {
+  if (message.kind !== 'claimed' || !request.claimer) return true;
+  return messages.findLast((item) => item.kind === 'claimed')?.id !== message.id;
+}
+
+export function deleteMessageText(kind) {
+  const question = 'このメッセージを削除しますか？ 元に戻せません。';
+  return kind === 'reply' ? question : `${question}\n依頼の状態は戻りません。`;
+}
+
 const FILTERS = ['status', 'repo', 'device'];
+
+const ISSUE_FILTERS = ['open', 'closed', 'open,closed'];
 
 /** ハッシュから画面を決める。知らないハッシュは一覧にする。 */
 export function parseRoute(hash) {
   const [path, query = ''] = hash.replace(/^#/, '').split(/\?(.*)/s);
   const request = path.match(/^\/r\/([0-9a-f-]{36})$/);
   if (request) return { view: 'detail', id: request[1] };
+  const issue = path.match(/^\/i\/([0-9a-f-]{36})$/);
+  if (issue) return { view: 'issue', id: issue[1] };
+  if (path === '/issues/new') return { view: 'createIssue' };
   if (path === '/new') return { view: 'create' };
   if (path === '/devices') return { view: 'devices' };
   const params = new URLSearchParams(query);
+  if (path === '/issues') {
+    const status = params.get('status');
+    return { view: 'issues', status: ISSUE_FILTERS.includes(status) ? status : 'open' };
+  }
   const filter = Object.fromEntries(
     FILTERS.map((name) => [name, params.get(name)?.trim()]).filter(([, value]) => value),
   );
@@ -156,10 +188,10 @@ export function waitingFor(request, now = new Date()) {
   return request.target.audience === 'human' ? 'human' : null;
 }
 
-/** 開いたら既読になるメッセージ。通知は最後のメッセージ（着手を除く）にしか無い。 */
-export function messageToRead(messages, now = new Date()) {
-  const last = messages.findLast((item) => item.kind !== 'claimed');
-  return last?.target?.audience === 'human' && !isFuture(last.not_before, now) ? last : null;
+/** 開いたら既読になるメッセージ。`noticeId` は、サーバーが返す、通知の付いているメッセージ。 */
+export function messageToRead(messages, noticeId, now = new Date()) {
+  const item = messages.find(({ id }) => id === noticeId);
+  return item?.target?.audience === 'human' && !isFuture(item.not_before, now) ? item : null;
 }
 
 /** 依頼元の端末が自分に宛てた依頼か。lambda/states.py の _is_reminder と同じ。 */

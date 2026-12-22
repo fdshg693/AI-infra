@@ -5,9 +5,19 @@ import { parseRoute } from './logic.js';
 import { createView } from './views/create.js';
 import { detailView } from './views/detail.js';
 import { devicesView } from './views/devices.js';
+import { issueView } from './views/issue.js';
+import { createIssueView, issuesView } from './views/issues.js';
 import { listView } from './views/list.js';
 
-const VIEWS = { list: listView, detail: detailView, create: createView, devices: devicesView };
+const VIEWS = {
+  list: listView,
+  detail: detailView,
+  create: createView,
+  issues: issuesView,
+  issue: issueView,
+  createIssue: createIssueView,
+  devices: devicesView,
+};
 const REFRESH_GAP_MS = 5000;
 
 const root = document.getElementById('main');

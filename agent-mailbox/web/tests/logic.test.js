@@ -3,6 +3,9 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   actionsFor,
+  canDelete,
+  deleteMessageText,
+  editableFields,
   linkify,
   listHash,
   messageToRead,
@@ -29,6 +32,11 @@ test('ハッシュと画面', () => {
   const id = '01234567-89ab-cdef-0123-456789abcdef';
   assert.deepEqual(parseRoute(`#/r/${id}`), { view: 'detail', id });
   assert.deepEqual(parseRoute('#/r/../devices'), { view: 'list', filter: {} });
+  assert.deepEqual(parseRoute(`#/i/${id}`), { view: 'issue', id });
+  assert.deepEqual(parseRoute('#/issues'), { view: 'issues', status: 'open' });
+  assert.deepEqual(parseRoute('#/issues?status=closed'), { view: 'issues', status: 'closed' });
+  assert.deepEqual(parseRoute('#/issues?status=x'), { view: 'issues', status: 'open' });
+  assert.deepEqual(parseRoute('#/issues/new'), { view: 'createIssue' });
   assert.deepEqual(parseRoute('#/new'), { view: 'create' });
   assert.deepEqual(parseRoute('#/devices'), { view: 'devices' });
   assert.deepEqual(parseRoute(''), { view: 'list', filter: {} });
@@ -99,24 +107,42 @@ test('対応待ちと受信待ち', () => {
   assert.equal(waiting('done', { audience: 'human' }), null);
 });
 
-test('既読にするのは、時刻が来た人間宛の最後のメッセージだけ', () => {
-  const item = (id, audience, more = {}) => ({
-    id,
-    kind: 'reply',
-    author: { kind: 'device' },
-    target: { audience },
-    not_before: null,
-    ...more,
-  });
-  const read = (...messages) => messageToRead(messages, now)?.id;
-  assert.equal(read(), undefined);
-  assert.equal(read(item('a', 'human')), 'a');
-  assert.equal(read(item('a', 'human', { author: { kind: 'web' } })), 'a');
-  assert.equal(read(item('a', 'human'), item('b', 'ai')), undefined);
-  assert.equal(read(item('a', 'human'), item('b', null, { kind: 'claimed', target: null })), 'a');
-  assert.equal(read(item('a', 'human', { not_before: future })), undefined);
-  assert.equal(read(item('a', 'human', { not_before: past })), 'a');
-  assert.equal(read(item('a', 'human', { target: null })), undefined);
+test('既読にするのは、通知が付いている、時刻が来た人間宛のメッセージだけ', () => {
+  const item = (id, audience, not_before = null) => ({ id, target: { audience }, not_before });
+  const read = (noticeId, ...messages) => messageToRead(messages, noticeId, now)?.id;
+  assert.equal(read(null), undefined);
+  assert.equal(read('a', item('a', 'human')), 'a');
+  assert.equal(read('a', item('a', 'human'), item('b', 'ai')), 'a');
+  // 最後のメッセージでも、通知が無ければ既読にしない
+  assert.equal(read(null, item('a', 'human')), undefined);
+  assert.equal(read('b', item('a', 'human')), undefined);
+  assert.equal(read('a', item('a', 'ai')), undefined);
+  assert.equal(read('a', item('a', 'human', future)), undefined);
+  assert.equal(read('a', item('a', 'human', past)), 'a');
+  assert.equal(read('a', { ...item('a'), target: null }), undefined);
+});
+
+test('種類ごとの、編集できる項目', () => {
+  const both = { target: true, time: true };
+  const none = { target: false, time: false };
+  assert.deepEqual(editableFields('reply'), both);
+  assert.deepEqual(editableFields('released'), both);
+  for (const kind of ['done', 'declined']) {
+    assert.deepEqual(editableFields(kind), { target: true, time: false });
+  }
+  for (const kind of ['claimed', 'cancelled', 'reopened']) {
+    assert.deepEqual(editableFields(kind), none);
+  }
+});
+
+test('現在の着手のメッセージだけは消せない', () => {
+  const messages = ['claimed', 'released', 'claimed', 'done'].map((kind, id) => ({ id, kind }));
+  const deletable = (claimer) =>
+    messages.filter((item) => canDelete(item, messages, { claimer })).map((item) => item.id);
+  assert.deepEqual(deletable({ device: 'a' }), [0, 1, 3]);
+  assert.deepEqual(deletable(null), [0, 1, 2, 3]);
+  assert.doesNotMatch(deleteMessageText('reply'), /状態/);
+  assert.match(deleteMessageText('done'), /依頼の状態は戻りません/);
 });
 
 test('宛先を省いたときの届け先の説明', () => {
