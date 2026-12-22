@@ -132,8 +132,14 @@ class Device:
         return self.api.raw("GET", "/api/device" + path, headers=self.headers(), query=query)
 
     def post(self, path, **body):
+        return self._write("POST", path, body)
+
+    def patch(self, path, **body):
+        return self._write("PATCH", path, body)
+
+    def _write(self, method, path, body):
         return self.api.raw(
-            "POST", "/api/device" + path, {"session": self.session} | body, self.headers()
+            method, "/api/device" + path, {"session": self.session} | body, self.headers()
         )
 
     def send(self, title="title", body="body", not_before=None, **target):

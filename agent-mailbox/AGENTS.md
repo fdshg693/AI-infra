@@ -38,6 +38,18 @@
 - 通知が指すメッセージを消したら通知も消し、前のメッセージに戻さない。UI の未読の判定は詳細の `notice_message_id` を正本にする。
 - トランザクションの外で 1 件だけ書き換えるときは、`store._change_item` を通す。トランザクションとぶつかると DynamoDB が拒否するので、再試行が要る。
 
+## イシュー
+
+依頼を束ねる見出し。1 つの依頼が属するイシューは 0 か 1。イシューの操作は `lambda/issues.py`、付け外しは依頼の変更なので `lambda/mailbox.py` の `create`・`set_issue`。
+
+- イシューは `issue#<id>` のパーティションに、本体（`meta`）と紐づけの項目（`request#<依頼 ID>`）を持つ。一覧は索引 `lookup` の `issue#<status>`。`issue_id` は索引に射影せず、依頼の本体から読み足す。
+- 依頼の `issue_id`・紐づけの項目・イシューの `member_count` は、1 トランザクションで変える。`store.commit` は `issue_id` の変化を見て自動で書くので、呼び出し側で紐づけを書かない。
+- `member_count` は付け外しのトランザクションだけが増減する。イシューの編集は変える項目だけの更新（条件は `version`）にし、本体を丸ごと差し替えない。
+- イシュー自体は消えない。紐づけの項目は依頼と同じ `expires_at` を持つ（`store.sync_expiry`）。TTL で消えた依頼は `member_count` に残るので、上限（200 件）に達したときだけ数え直す。詳細は、生きている依頼だけを返す。
+- 削除（UI だけ）は、本体を消してから各依頼を外す。本体が無ければ新しい紐づけは失敗するので、後から足されない。Lambda の制限時間の前に打ち切り、残りの件数を `remaining` で返す。同じ削除をもう一度呼ぶと続きから外す。
+- そのため、依頼の `issue_id` が消えたイシューを指すことがある。読む側はエラーにしない。
+- イシューの `status` は、依頼の状態に連動させない。閉じたイシューにも紐づけられる。
+
 ## 認証
 
 - `/api/device/*` は Lambda（`lambda/devices.py`）、`/api/ui/*` は HTTP API の JWT オーソライザーが認証する。Lambda も、オーソライザーの結果が無い UI の呼び出しを拒否する。
@@ -58,7 +70,7 @@
 - **CloudFront の URL は変えられない。** 全端末の設定とログインの戻り先に入っている。ディストリビューション・User Pool・テーブルは `prevent_destroy`。
 - CloudFront に `custom_error_response` を足さない。全パスに効き、API のエラーも書き換える。
 - 件名・本文・トークン・メールアドレスをログに出さない。想定外の例外は、型と場所だけを書く。
-- 索引 `lookup` に載る項目は `terraform/main.tf` の `non_key_attributes`（1 索引 20 個まで）。一覧か受信箱で新しい項目を使うなら、ここに足すか、`store.get_requests` で本体から読み足す（`not_before` は後者。残りは 1 個で、足すと索引の作り直しになる）。
+- 索引 `lookup` に載る項目は `terraform/main.tf` の `non_key_attributes`（1 索引 20 個まで）。一覧か受信箱で新しい項目を使うなら、ここに足すか、`store.get_requests` で本体から読み足す（`not_before`・`issue_id` は後者。残りは 1 個で、足すと索引の作り直しになる）。
 - 発行済みの URL を、コード・文書・コミットメッセージに書かない。`just info` で見る。
 
 ## Web UI（`web/`）

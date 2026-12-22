@@ -30,6 +30,7 @@ _SUMMARY = (
     "not_before",
     "sender",
     "status",
+    "issue_id",
     "claimer",
     "version",
     "message_count",
@@ -70,6 +71,7 @@ def create(
     body: str,
     target: dict,
     not_before: str | None = None,
+    issue_id: str | None = None,
 ) -> dict:
     if "device" in target:
         devices.require_active(target["device"])
@@ -83,17 +85,71 @@ def create(
         "not_before": not_before,
         "sender": actor.party(),
         "status": states.OPEN,
+        "issue_id": issue_id,
         "version": 1,
         "message_count": 0,
         "created_at": now,
         "updated_at": now,
     }
-    if not store.create_request(request):
-        # A resend of the same request, unless somebody else used the ID.
-        request = _require(request_id)
-        if not actor.wrote(request["sender"]):
-            raise ApiError(409, "id_conflict", "the request ID is already used")
+    for attempt in range(MAX_ATTEMPTS):
+        # Before the issue: a resend succeeds even if that is full or gone by now.
+        if issue_id and (existing := store.get_request(request_id)):
+            return _resent(actor, existing)
+        if issue_id:
+            _require_room(issue_id)
+        try:
+            if not store.create_request(request):
+                return _resent(actor, _require(request_id))
+        except store.Conflict:
+            _pause(attempt)
+            continue
+        return {"request": _view(request, body=True)}
+    raise busy()
+
+
+def _resent(actor: Actor, request: dict) -> dict:
+    """A resend of the same request, unless somebody else used the ID."""
+
+    if not actor.wrote(request["sender"]):
+        raise ApiError(409, "id_conflict", "the request ID is already used")
     return {"request": _view(request, body=True)}
+
+
+def _require_room(issue_id: str) -> None:
+    """Refuse an issue that does not exist or holds as many requests as it may."""
+
+    issue = store.get_issue(issue_id)
+    if issue and issue["member_count"] >= store.MAX_MEMBERS:
+        store.recount_members(issue)
+        issue = store.get_issue(issue_id)
+    if issue is None:
+        raise ApiError(404, "not_found", "no such issue")
+    if issue["member_count"] >= store.MAX_MEMBERS:
+        raise ApiError(409, "issue_full", "too many requests in the issue; use another issue")
+
+
+def set_issue(request_id: str, issue_id: str | None, only_from: str | None = None) -> dict:
+    """Move the request to the issue, or out of its issue. Safe to repeat.
+
+    With ``only_from`` a request that is in another issue by now stays there.
+    """
+
+    for attempt in range(MAX_ATTEMPTS):
+        request = _require(request_id)
+        if request.get("issue_id") == issue_id or (
+            only_from and request.get("issue_id") != only_from
+        ):
+            return {"request": _view(request)}
+        if issue_id:
+            _require_room(issue_id)
+        changed = _touched(request) | {"issue_id": issue_id}
+        try:
+            store.commit(request, changed)
+        except store.Conflict:
+            _pause(attempt)
+            continue
+        return {"request": _view(changed)}
+    raise busy()
 
 
 def detail(request_id: str) -> dict:
@@ -135,19 +191,36 @@ def listing(
     )
     found = list(islice(filter(wanted, merged), limit + 1))
     page = [_view(request) for request in found[:limit]]
-    # The index does not have this one.
+    # The index does not have these.
     stored = store.get_requests([request["id"] for request in page])
     for request in page:
-        request["not_before"] = stored.get(request["id"], {}).get("not_before")
+        for name in ("not_before", "issue_id"):
+            request[name] = stored.get(request["id"], {}).get(name)
+    _mark_unread(actor, page)
+    return {
+        "requests": page,
+        "next_cursor": found[limit - 1]["index_sk"] if len(found) > limit else None,
+    }
+
+
+def _mark_unread(actor: Actor, page: list[dict]) -> None:
+    """For the web UI: is a reply for the human waiting?"""
+
     if actor.device is None and page:
         notices = store.notices(human=True, now=store.timestamp())
         unread = {notice["request_id"] for notice in notices}
         for request in page:
             request["unread"] = request["id"] in unread
-    return {
-        "requests": page,
-        "next_cursor": found[limit - 1]["index_sk"] if len(found) > limit else None,
-    }
+
+
+def summaries(actor: Actor, request_ids: list[str]) -> list[dict]:
+    """The live ones of these requests as ``listing`` shows them, latest change first."""
+
+    stored = store.get_requests(request_ids, consistent=True).values()
+    order = sorted(stored, key=lambda item: (item["updated_at"], item["id"]), reverse=True)
+    page = [_view(request) for request in order]
+    _mark_unread(actor, page)
+    return page
 
 
 def inbox(actor: Actor, scope: str = "session") -> dict:
