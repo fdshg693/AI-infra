@@ -2,7 +2,7 @@
 
 この PC の AI コーディングツールのログを、`agent-logs export` の正規化 NDJSON（gzip）として、非公開の Azure Blob へ定期的に上げ、手元の SQLite（FTS5）に取り込んで全文検索する。クラウドにデータベースは置かない。
 
-[ai-logs](../ai-logs/README.md)（OTLP、Loki、Cool の日次アーカイブ、VM）とはリソースグループもストレージアカウントもコンテナも共有しない。
+上げるのは会話の全文。利用イベント（ツール名・トークン数・費用など）を集める [ai-logs](../ai-logs/README.md)（AWS）とは別の基盤で、リソースを共有しない。
 
 ## 何を上げるか
 
@@ -25,7 +25,7 @@
 Azure のリソースを作る手順。既に基盤があるなら、2 台目以降の端末では行わない（[端末側の設定](#端末側の設定)へ）。
 
 1. `az login` 済みであること。
-2. `cp terraform/terraform.tfvars.example terraform/terraform.tfvars` し、`subscription_id` と、全世界で一意な `storage_account_name` を埋める。ai-logs のアカウント名は使わない。
+2. `cp terraform/terraform.tfvars.example terraform/terraform.tfvars` し、`subscription_id` と、全世界で一意な `storage_account_name` を埋める。
 3. `cp .env.example .env`
 4. `just init`
 5. `just plan` を見て、意図した追加だけであることを確認する。

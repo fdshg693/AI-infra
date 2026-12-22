@@ -1,5 +1,4 @@
 # ローカル AI ログの正規化 NDJSON を置く Azure Blob（Hot / LRS）。
-# ai-logs のアーカイブ（Cool、日次 1 ファイル）とはリソースを共有しない。
 
 locals {
   tags = {

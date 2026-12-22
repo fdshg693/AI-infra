@@ -1,5 +1,4 @@
 # OTLP ログの受け口: Function URL → 受信 Lambda → S3。常時稼働のリソースは無い。
-# VM 用の terraform/ とは state が別で、`just tf-destroy` はここに触れない。
 
 data "aws_caller_identity" "current" {}
 
