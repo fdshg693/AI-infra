@@ -126,6 +126,15 @@ def test_stores_fb_without_ttl(table):
     assert item["body_truncated"] == {"BOOL": True}
 
 
+@pytest.mark.parametrize("make", [event_record, fb_record])
+def test_accepts_templates(table, make):
+    record = make(kind="template", target="plans", version=None)
+    assert send(record) == (202, {"accepted": 1, "duplicate": 0, "rejected": []})
+    ((pk, _), item), *_ = table.items.items()
+    assert pk == f"{record['type']}#plans"
+    assert item["kind"] == {"S": "template"}
+
+
 def test_resending_is_idempotent(table):
     record = event_record()
     send(record)
@@ -191,6 +200,8 @@ def test_request_limits(table):
         (event_record(type=[]), "type"),
         (event_record(kind="tool"), "kind"),
         (event_record(kind={}), "kind"),
+        (event_record(kind="other"), "kind"),
+        (fb_record(kind="other"), "kind"),
         (event_record(at="now"), "at"),
         (event_record(at=True), "at"),
         (event_record(at=float("nan")), "at"),
