@@ -19,6 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import devices
+import issues
 import mailbox
 import states
 import validate
@@ -41,28 +42,36 @@ class Call:
     body: dict
 
 
-def _list(call: Call) -> dict:
-    query = call.query
+def _page(query: dict, known: tuple[str, ...]) -> tuple[list[str], int, str | None]:
+    """The statuses (all when none is given), limit and cursor of a list."""
+
     statuses = [status for status in query.get("status", "").split(",") if status]
-    if not set(statuses) <= set(states.STATUSES):
-        raise invalid("status: must be a comma-separated list of " + ", ".join(states.STATUSES))
+    if not set(statuses) <= set(known):
+        raise invalid("status: must be a comma-separated list of " + ", ".join(known))
     limit = query.get("limit", "50")
     if not re.fullmatch(r"[0-9]{1,3}", limit) or not 1 <= int(limit) <= MAX_LIST:
         raise invalid(f"limit: must be 1-{MAX_LIST}")
     cursor = query.get("cursor") or None
     if cursor and len(cursor) > 100:
         raise invalid("cursor: not a cursor of this API")
+    return list(dict.fromkeys(statuses)) or list(known), int(limit), cursor
+
+
+def _list(call: Call) -> dict:
+    query = call.query
+    statuses, limit, cursor = _page(query, states.STATUSES)
     return mailbox.listing(
         call.actor,
-        list(dict.fromkeys(statuses)) or list(states.STATUSES),
+        statuses,
         validate.target_repo(query["repo"], "repo") if query.get("repo") else None,
         validate.device_name(query["device"], "device") if query.get("device") else None,
-        int(limit),
+        limit,
         cursor,
     )
 
 
 def _create(call: Call) -> dict:
+    issue_id = call.body.get("issue_id")
     return mailbox.create(
         call.actor,
         validate.uuid(call.body.get("id"), "id"),
@@ -70,6 +79,7 @@ def _create(call: Call) -> dict:
         validate.text(call.body.get("body"), "body"),
         validate.target(call.body.get("target")),
         validate.not_before(call.body.get("not_before")),
+        None if issue_id is None else validate.uuid(issue_id, "issue_id"),
     )
 
 
@@ -101,19 +111,27 @@ def _write(call: Call) -> dict:
     )
 
 
+def _inbox(call: Call) -> dict:
+    scope = call.body.get("scope", "session")
+    if scope not in mailbox.INBOX_SCOPES:
+        raise invalid("scope: must be one of " + ", ".join(mailbox.INBOX_SCOPES))
+    return mailbox.inbox(call.actor, scope)
+
+
 def _read(call: Call) -> dict:
     ids = call.body.get("message_ids")
     if not isinstance(ids, list) or len(ids) > MAX_READ_IDS:
         raise invalid(f"message_ids: must be an array of at most {MAX_READ_IDS}")
+    force = call.body.get("force", False)
+    if type(force) is not bool:
+        raise invalid("force: must be true or false")
     return mailbox.mark_read(
-        call.actor, call.arguments[0], [validate.uuid(item, "message_ids") for item in ids]
+        call.actor, call.arguments[0], [validate.uuid(item, "message_ids") for item in ids], force
     )
 
 
 def _edit(call: Call) -> dict:
-    version = call.body.get("version")
-    if type(version) is not int:
-        raise invalid("version: must be an integer")
+    version = _version(call)
     checks = {
         "title": validate.title,
         "body": lambda value: validate.text(value, "body"),
@@ -124,6 +142,68 @@ def _edit(call: Call) -> dict:
     return mailbox.edit(call.arguments[0], version, changes)
 
 
+def _version(call: Call) -> int:
+    version = call.body.get("version")
+    if type(version) is not int:
+        raise invalid("version: must be an integer")
+    return version
+
+
+def _edit_message(call: Call) -> dict:
+    request_id, message_id = call.arguments
+    version = _version(call)
+    if "target" in call.body and call.body["target"] is None:
+        raise invalid("target: must be an object")  # {} would mean every environment
+    checks = {
+        "body": lambda value: validate.text(value, "body"),
+        "target": validate.target,
+        "not_before": validate.not_before,
+    }
+    changes = {name: check(call.body[name]) for name, check in checks.items() if name in call.body}
+    return mailbox.edit_message(request_id, message_id, version, changes)
+
+
+def _delete_message(call: Call) -> dict:
+    return mailbox.delete_message(*call.arguments, _version(call))
+
+
+def _set_issue(call: Call) -> dict:
+    if "issue_id" not in call.body:
+        raise invalid("issue_id: required (null takes the request out of its issue)")
+    issue_id = call.body["issue_id"]
+    return mailbox.set_issue(
+        call.arguments[0], None if issue_id is None else validate.uuid(issue_id, "issue_id")
+    )
+
+
+def _list_issues(call: Call) -> dict:
+    return issues.listing(*_page(call.query, validate.ISSUE_STATUSES))
+
+
+def _create_issue(call: Call) -> dict:
+    return issues.create(
+        call.actor,
+        validate.uuid(call.body.get("id"), "id"),
+        validate.title(call.body.get("title")),
+        validate.text(call.body.get("body"), "body", required=False),
+    )
+
+
+def _issue_detail(call: Call) -> dict:
+    return issues.detail(call.actor, *call.arguments)
+
+
+def _edit_issue(call: Call) -> dict:
+    version = _version(call)
+    checks = {
+        "title": validate.title,
+        "body": lambda value: validate.text(value, "body", required=False),
+        "status": validate.issue_status,
+    }
+    changes = {name: check(call.body[name]) for name, check in checks.items() if name in call.body}
+    return issues.edit(call.arguments[0], version, changes)
+
+
 def _device(operation: Callable[[str], dict]) -> Callable[[Call], dict]:
     return lambda call: operation(validate.device_name(call.arguments[0], "device"))
 
@@ -132,7 +212,7 @@ _ID = r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
 _NAME = r"([a-z0-9-]+)"
 # (area, method, path, operation, needs the session). The area decides the authentication.
 ROUTES: list[tuple[str, str, str, Callable[[Call], dict], bool]] = [
-    ("device", "POST", "/inbox", lambda call: mailbox.inbox(call.actor), True),
+    ("device", "POST", "/inbox", _inbox, True),
     ("device", "GET", "/requests", _list, False),
     ("device", "POST", "/requests", _create, True),
     ("device", "GET", f"/requests/{_ID}", _detail, False),
@@ -144,11 +224,19 @@ ROUTES: list[tuple[str, str, str, Callable[[Call], dict], bool]] = [
         True,
     ),
     ("device", "POST", f"/requests/{_ID}/read", _read, True),
+    ("device", "POST", f"/requests/{_ID}/issue", _set_issue, True),
+    ("device", "GET", "/issues", _list_issues, False),
+    ("device", "POST", "/issues", _create_issue, True),
+    ("device", "GET", f"/issues/{_ID}", _issue_detail, False),
+    ("device", "PATCH", f"/issues/{_ID}", _edit_issue, True),
+    ("ui", "GET", "/attention", lambda call: mailbox.attention(), False),
     ("ui", "GET", "/requests", _list, False),
     ("ui", "POST", "/requests", _create, False),
     ("ui", "GET", f"/requests/{_ID}", _detail, False),
     ("ui", "PATCH", f"/requests/{_ID}", _edit, False),
     ("ui", "DELETE", f"/requests/{_ID}", lambda call: mailbox.delete(*call.arguments), False),
+    ("ui", "PATCH", f"/requests/{_ID}/messages/{_ID}", _edit_message, False),
+    ("ui", "DELETE", f"/requests/{_ID}/messages/{_ID}", _delete_message, False),
     (
         "ui",
         "POST",
@@ -157,6 +245,13 @@ ROUTES: list[tuple[str, str, str, Callable[[Call], dict], bool]] = [
         False,
     ),
     ("ui", "POST", f"/requests/{_ID}/read", _read, False),
+    ("ui", "POST", f"/requests/{_ID}/issue", _set_issue, False),
+    ("ui", "GET", "/issues", _list_issues, False),
+    ("ui", "POST", "/issues", _create_issue, False),
+    ("ui", "GET", f"/issues/{_ID}", _issue_detail, False),
+    ("ui", "PATCH", f"/issues/{_ID}", _edit_issue, False),
+    # Not for devices: it breaks up the whole bundle.
+    ("ui", "DELETE", f"/issues/{_ID}", lambda call: issues.delete(*call.arguments), False),
     ("ui", "GET", "/devices", lambda call: devices.listing(), False),
     (
         "ui",

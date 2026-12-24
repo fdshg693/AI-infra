@@ -51,6 +51,44 @@ test('繰り返すと結果が変わる操作は、断られたと分かる 429 
   }
 });
 
+test('編集・削除・付け替えは自動で送り直さない', async () => {
+  const calls = [
+    (api) => api.editMessage('a', 'm', { version: 1, body: 'b' }),
+    (api) => api.removeMessage('a', 'm', 1),
+    (api) => api.setIssue('a', null),
+    (api) => api.editIssue('i', { version: 1 }),
+  ];
+  for (const call of calls) {
+    const { api, sent } = fakeApi(new TypeError());
+    await assert.rejects(call(api), /通信できません/);
+    assert.equal(sent.length, 1);
+  }
+  const { api, sent } = fakeApi({});
+  await api.setIssue('a', null);
+  assert.equal(sent[0].body, '{"issue_id":null}');
+});
+
+test('イシューの削除は、残りが無くなるまで続ける', async () => {
+  const { api, sent } = fakeApi({ body: { remaining: 3 } }, { body: { remaining: 0 } });
+  await api.removeIssue('i');
+  assert.equal(sent.length, 2);
+
+  const stuck = fakeApi({ body: { remaining: 3 } }, { body: { remaining: 3 } });
+  await assert.rejects(stuck.api.removeIssue('i'), /もう一度削除/);
+});
+
+test('人間宛の依頼を取る', async () => {
+  const { api, sent } = fakeApi({ body: { requests: [], count: 0 } });
+  assert.deepEqual(await api.attention(), { requests: [], count: 0 });
+  assert.equal(sent[0].url, '/api/ui/attention');
+  assert.equal(sent[0].method, 'GET');
+});
+
+test('409 はイシューでも最新の内容を持つ', async () => {
+  const { api } = fakeApi(refusal(409, 'version_conflict', { issue: { version: 3 } }));
+  await assert.rejects(api.editIssue('i', {}), (error) => error.latest.version === 3);
+});
+
 test('409 は最新の依頼を持つ', async () => {
   const { api } = fakeApi(refusal(409, 'version_conflict', { request: { version: 3 } }));
   await assert.rejects(

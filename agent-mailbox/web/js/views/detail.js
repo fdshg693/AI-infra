@@ -11,6 +11,9 @@ import {
 } from '../dom.js';
 import {
   actionsFor,
+  canDelete,
+  deleteMessageText,
+  editableFields,
   KIND_LABELS,
   messageToRead,
   omittedTargetText,
@@ -19,20 +22,26 @@ import {
   STATUS_LABELS,
   targetText,
 } from '../logic.js';
-import { requestFields, targetFields, timeField } from './form.js';
+import { issueField, requestFields, targetFields, timeField } from './form.js';
 
-export function detailView({ api, root, alive, go, report, route }) {
+export function detailView({ api, root, alive, go, report, route, changed }) {
   const { id } = route;
   const head = h('section', { class: 'card' }, h('p', { class: 'muted' }, '読み込み中…'));
+  const issueCard = h('section', { class: 'card', hidden: true });
   const thread = h('ol', { class: 'thread' });
   const buttons = h('div', { class: 'buttons' });
   const message = h('div');
   const text = h('textarea', { name: 'message', rows: 5 });
   const addressing = addressingFields(() => api.devices().then((result) => result.devices));
   const ids = idPerContent();
-  const read = new Set(); // この画面で既読にしたメッセージ
+  const readIds = new Set(); // この画面で既読にしたメッセージ
+  const cards = new Map(); // メッセージの ID ごとの {element, notice}
+  const editingMessages = new Set();
   let request = null;
+  let messages = [];
+  let issue = null; // 属するイシュー。{id, title, missing}
   let editing = false;
+  let editingIssue = false;
   let latest = 0;
 
   const composer = h(
@@ -43,7 +52,7 @@ export function detailView({ api, root, alive, go, report, route }) {
     message,
     buttons,
   );
-  root.replaceChildren(h('p', {}, h('a', { href: '#/' }, '← 一覧')), head, thread, composer);
+  root.replaceChildren(h('p', {}, h('a', { href: '#/' }, '← 一覧')), head, issueCard, thread, composer);
 
   const fail = (place, error) => {
     if (alive() && !report(error)) place.replaceChildren(errorText(error));
@@ -54,14 +63,15 @@ export function detailView({ api, root, alive, go, report, route }) {
     try {
       const detail = await api.detail(id);
       if (!alive() || turn !== latest) return;
-      request = detail.request;
+      ({ request, messages } = detail);
       // 入力中の欄は作り直さない。編集中の食い違いは保存のときに分かる
       if (!editing) renderHead();
-      renderThread(detail.messages);
+      renderThread();
       renderButtons();
       addressing.explain(omittedTargetText(request));
       composer.hidden = false;
-      await markRead(detail.messages);
+      loadIssue();
+      await markRead(detail.notice_message_id);
     } catch (error) {
       if (turn !== latest) return;
       if (!request) fail(head, error);
@@ -69,12 +79,13 @@ export function detailView({ api, root, alive, go, report, route }) {
     }
   }
 
-  async function markRead(messages) {
-    const item = messageToRead(messages);
-    if (!item || read.has(item.id)) return;
+  async function markRead(noticeId) {
+    const item = messageToRead(messages, noticeId);
+    if (!item || readIds.has(item.id)) return;
     const result = await api.markRead(id, [item.id]);
     // 時刻付きで 0 件なら、サーバーの時計ではまだ時刻前かもしれない。次の取り直しで送り直す
-    if (result.read || !item.not_before) read.add(item.id);
+    if (result.read || !item.not_before) readIds.add(item.id);
+    if (result.read) changed();
   }
 
   function renderHead() {
@@ -104,32 +115,239 @@ export function detailView({ api, root, alive, go, report, route }) {
       h(
         'div',
         { class: 'buttons' },
-        request.status === 'open' &&
-          h('button', { type: 'button', onclick: () => edit(request) }, '編集'),
+        h('button', { type: 'button', onclick: () => edit(request) }, '編集'),
         h('button', { type: 'button', class: 'danger', onclick: remove }, '削除'),
       ),
     );
   }
 
-  function renderThread(messages) {
-    thread.replaceChildren(
-      ...messages.map((item) =>
-        h(
-          'li',
-          { class: item.author.kind === 'web' ? 'card mine' : 'card' },
-          h(
-            'p',
-            { class: 'meta' },
-            h('span', { class: 'badge' }, KIND_LABELS[item.kind] ?? item.kind),
-            h('span', {}, partyText(item.author)),
-            time(item.created_at),
-            item.target && h('span', {}, `宛先: ${targetText(item.target)}`),
-            item.not_before && h('span', {}, '受信可能: ', time(item.not_before)),
-          ),
-          item.body && bodyText(item.body),
-        ),
+  /** 依頼の応答にイシューの件名は無いので、イシューが変わったときだけ読み足す。 */
+  async function loadIssue() {
+    const wanted = request.issue_id;
+    if ((issue?.id ?? null) !== wanted) {
+      issue = wanted && { id: wanted, title: `イシュー ${wanted.slice(0, 8)}` };
+    }
+    renderIssue();
+    if (!wanted || issue.loaded) return;
+    try {
+      const found = (await api.issue(wanted)).issue;
+      if (issue?.id === wanted) issue = { id: wanted, title: found.title, loaded: true };
+    } catch (error) {
+      // イシューの削除が途中で止まると、消えたイシューを指したまま残る
+      if (error.status === 404 && issue?.id === wanted) {
+        issue = { id: wanted, title: '削除済みのイシュー', missing: true, loaded: true };
+      } else if (alive()) report(error);
+    }
+    if (alive()) renderIssue();
+  }
+
+  function renderIssue() {
+    if (editingIssue) return;
+    let name = h('span', { class: 'muted' }, 'なし');
+    if (issue?.missing) name = h('span', { class: 'muted' }, issue.title);
+    else if (issue) name = h('a', { href: `#/i/${issue.id}` }, issue.title);
+    issueCard.replaceChildren(
+      h(
+        'div',
+        { class: 'heading' },
+        h('span', { class: 'issue-name' }, 'イシュー: ', name),
+        h('button', { type: 'button', onclick: editIssue }, '変更'),
       ),
     );
+    issueCard.hidden = false;
+  }
+
+  function editIssue() {
+    editingIssue = true;
+    const before = request.issue_id;
+    const choice = issueField(api, issue);
+    const notice = h('div');
+    const close = () => {
+      editingIssue = false;
+      renderIssue();
+    };
+    const form = h(
+      'form',
+      {
+        onsubmit: (event) => {
+          event.preventDefault();
+          notice.replaceChildren();
+          const issueId = choice.read();
+          if (issueId === before) return close();
+          whileDisabled(form, async () => {
+            await api.setIssue(id, issueId);
+            editingIssue = false;
+            if (alive()) await load();
+          }).catch((error) => fail(notice, error));
+        },
+      },
+      choice.elements,
+      notice,
+      h(
+        'div',
+        { class: 'buttons' },
+        h('button', { class: 'primary' }, '保存'),
+        h('button', { type: 'button', onclick: close }, 'やめる'),
+      ),
+    );
+    issueCard.replaceChildren(form);
+    choice.focus();
+  }
+
+  /** 編集中のメッセージの要素には触らず、ほかだけを新しくする。 */
+  function renderThread() {
+    const ids = new Set(messages.map((item) => item.id));
+    for (const [messageId, card] of cards) {
+      if (ids.has(messageId) || editingMessages.has(messageId)) continue;
+      card.element.remove();
+      cards.delete(messageId);
+    }
+    for (const item of messages) {
+      if (editingMessages.has(item.id)) continue;
+      const card = messageCard(item);
+      const old = cards.get(item.id);
+      if (old) old.element.replaceWith(card.element);
+      else thread.append(card.element);
+      cards.set(item.id, card);
+    }
+  }
+
+  function messageCard(item) {
+    const notice = h('div');
+    const element = h(
+      'li',
+      { class: item.author.kind === 'web' ? 'card mine' : 'card' },
+      h(
+        'p',
+        { class: 'meta' },
+        h('span', { class: 'badge' }, KIND_LABELS[item.kind] ?? item.kind),
+        h('span', {}, partyText(item.author)),
+        time(item.created_at),
+        item.target && h('span', {}, `宛先: ${targetText(item.target)}`),
+        item.not_before && h('span', {}, '受信可能: ', time(item.not_before)),
+        item.edited_at && h('span', {}, '編集済み: ', time(item.edited_at)),
+      ),
+      item.body && bodyText(item.body),
+      notice,
+      h(
+        'div',
+        { class: 'buttons message-actions' },
+        h('button', { type: 'button', onclick: () => editMessage(item) }, '編集'),
+        canDelete(item, messages, request) &&
+          h(
+            'button',
+            { type: 'button', class: 'danger', onclick: () => removeMessage(item) },
+            '削除',
+          ),
+      ),
+    );
+    return { element, notice };
+  }
+
+  function removeMessage(item) {
+    if (!confirm(deleteMessageText(item.kind))) return;
+    whileDisabled(cards.get(item.id).element, async () => {
+      await api.removeMessage(id, item.id, request.version);
+      changed();
+      if (alive()) await load();
+    }).catch(async (error) => {
+      // 最新を出してから知らせる。取り直しでカードが変わるので、置き場所はその後に決める
+      if (error.status === 409 && alive()) await load();
+      fail(cards.get(item.id)?.notice ?? message, error);
+    });
+  }
+
+  function editMessage(base) {
+    editingMessages.add(base.id);
+    let { version } = request;
+    const can = editableFields(base.kind);
+    const body = h('textarea', { name: 'body', rows: 6, required: Boolean(base.body) || !can.target });
+    body.value = base.body ?? '';
+    const target =
+      can.target &&
+      targetFields(
+        base.target ?? {},
+        api.devices().then((result) => result.devices),
+        '宛先（変えてすべて空にすると、どこでも）',
+      );
+    const notBefore = can.time && timeField(base.not_before);
+    const read = () => ({
+      body: body.value.trim(),
+      ...(target && { target: target.read() }),
+      ...(notBefore && { not_before: notBefore.read() }),
+    });
+    const initial = read();
+    // 宛先か時刻を送ると知らせ直しになるので、変えた項目だけを送る
+    const changes = () =>
+      Object.fromEntries(
+        Object.entries(read()).filter(
+          ([name, value]) => JSON.stringify(value) !== JSON.stringify(initial[name]),
+        ),
+      );
+    const fieldNames = can.time ? '宛先か受信可能時刻' : '宛先';
+    const tellsAgain = messages.at(-1)?.id === base.id && base.kind !== 'released';
+    const notice = h('div');
+    const save = h('button', { class: 'primary' }, '保存');
+    const close = () => {
+      editingMessages.delete(base.id);
+      renderThread();
+    };
+    const form = h(
+      'form',
+      {
+        onsubmit: (event) => {
+          event.preventDefault();
+          notice.replaceChildren();
+          const edited = changes();
+          if (!Object.keys(edited).length) return close();
+          whileDisabled(form, () => api.editMessage(id, base.id, { version, ...edited })).then(
+            () => {
+              changed();
+              if (!alive()) return;
+              editingMessages.delete(base.id);
+              readIds.delete(base.id); // 知らせ直しになっていれば、もう一度既読にする
+              load();
+            },
+            async (error) => {
+              fail(notice, error);
+              if (!error.latest || !alive()) return;
+              // 入力は残し、最新の内容を並べて見せる。次の保存は、それを見たうえでの上書きになる
+              version = error.latest.version;
+              await load();
+              const now = messages.find((item) => item.id === base.id);
+              save.disabled = !now;
+              save.textContent = '入力した内容で上書きする';
+              notice.append(
+                now ? latestMessage(now) : h('p', {}, 'このメッセージは削除されています。'),
+              );
+            },
+          );
+        },
+      },
+      h('h2', {}, `${KIND_LABELS[base.kind] ?? base.kind}を編集`),
+      field('メッセージ', body),
+      target && target.element,
+      notBefore && notBefore.element,
+      can.target &&
+        h(
+          'p',
+          { class: 'muted' },
+          tellsAgain
+            ? `${fieldNames}を変えると、未読として知らせ直します。`
+            : `${fieldNames}を変えても、記録が直るだけで、知らせ直しません。`,
+        ),
+      notice,
+      h(
+        'div',
+        { class: 'buttons' },
+        save,
+        h('button', { type: 'button', onclick: close }, 'やめる'),
+      ),
+    );
+    const element = h('li', { class: 'card' }, form);
+    cards.get(base.id).element.replaceWith(element);
+    cards.set(base.id, { element, notice });
+    body.focus();
   }
 
   function renderButtons() {
@@ -176,6 +394,7 @@ export function detailView({ api, root, alive, go, report, route }) {
         ...extra,
       });
       ids.sent();
+      changed();
       addressing.clear(extra);
       if (text.value.trim() === body) text.value = '';
       if (alive()) await load();
@@ -200,6 +419,7 @@ export function detailView({ api, root, alive, go, report, route }) {
     const fields = requestFields(
       base,
       api.devices().then((result) => result.devices),
+      { withTime: base.status === 'open' },
     );
     const notice = h('div');
     const save = h('button', { class: 'primary' }, '保存');
@@ -215,6 +435,7 @@ export function detailView({ api, root, alive, go, report, route }) {
           notice.replaceChildren();
           whileDisabled(form, () => api.edit(id, { version, ...fields.read() })).then(
             () => {
+              changed();
               if (!alive()) return;
               editing = false;
               load();
@@ -224,7 +445,7 @@ export function detailView({ api, root, alive, go, report, route }) {
               if (!error.latest || !alive()) return;
               // 入力は残し、最新の内容を並べて見せる。次の保存は、それを見たうえでの上書きになる
               version = error.latest.version;
-              save.disabled = error.latest.status !== 'open';
+              if (error.latest.status !== 'open') fields.dropTime();
               save.textContent = '入力した内容で上書きする';
               notice.append(latestContent(error.latest));
               load();
@@ -234,6 +455,8 @@ export function detailView({ api, root, alive, go, report, route }) {
       },
       h('h1', {}, '依頼を編集'),
       fields.elements,
+      base.status !== 'open' &&
+        h('p', { class: 'muted' }, '宛先を変えても、着手者と、知らせる相手は変わりません。'),
       notice,
       h(
         'div',
@@ -318,4 +541,16 @@ const latestContent = (request) =>
       ['受信可能', request.not_before ? time(request.not_before) : 'すぐ'],
     ]),
     bodyText(request.body),
+  );
+
+const latestMessage = (item) =>
+  h(
+    'section',
+    { class: 'latest' },
+    h('h2', {}, '最新の内容'),
+    facts([
+      ['宛先', item.target ? targetText(item.target) : '—'],
+      ['受信可能', item.not_before ? time(item.not_before) : 'すぐ'],
+    ]),
+    bodyText(item.body ?? ''),
   );

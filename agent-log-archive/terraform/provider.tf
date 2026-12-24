@@ -2,7 +2,7 @@ terraform {
   required_providers {
     azurerm = {
       source = "hashicorp/azurerm"
-      # ai-logs の archive と同じ制約。2026-11 時点の 5.14 系。
+      # 2026-11 時点の 5.14 系。azure-speech と揃える。
       version = "~> 5.14"
     }
   }

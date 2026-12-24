@@ -23,7 +23,7 @@ REPLY = "reply"
 ACTIONS = {
     "claim": ((OPEN,), "claimed", False),
     "release": ((CLAIMED,), "released", False),
-    "done": ((CLAIMED,), "done", True),
+    "done": ((OPEN, CLAIMED), "done", True),
     "decline": ((OPEN, CLAIMED), "declined", True),
     "cancel": ((OPEN, CLAIMED), "cancelled", False),
     "reopen": ((DONE, DECLINED), "reopened", False),
@@ -76,33 +76,17 @@ def for_session(repo: str | None, session: Session) -> bool:
 
 
 def check(request: dict, action: str, actor: Actor) -> None:
-    """Refuse an action that the state or the caller does not allow.
+    """Refuse an action that the state does not allow.
 
-    Only the device is compared, not the repository: moving into a submodule must
-    not lock a session out of its own request.
+    Any device and the UI may act on any request: the target only decides who is told.
     """
 
     status, claimer = request["status"], request.get("claimer")
     starts_from, _, _ = ACTIONS[action]
-    if action == "done" and status == OPEN and actor.device is None:
-        return  # the UI cannot claim, and a request to a human has to end somehow
     if status not in starts_from:
         if action == "claim" and status == CLAIMED:
             raise already_claimed(claimer, actor)
         raise ApiError(409, "invalid_state", f"cannot {action}: the request is {status}")
-    if actor.device is None:
-        return
-    if action in ("cancel", "reopen"):
-        allowed = request["sender"].get("device")
-        who = "the device that sent it"
-    elif status == CLAIMED:
-        allowed = claimer["device"]
-        who = "the device that claimed it"
-    else:
-        allowed = request["target"].get("device", actor.device)
-        who = "the device it is addressed to"
-    if allowed != actor.device:
-        raise ApiError(403, "not_allowed", f"cannot {action}: only {who} or the web UI can")
 
 
 def already_claimed(claimer: dict, actor: Actor) -> ApiError:
@@ -172,8 +156,6 @@ def _is_sender(request: dict, action: str, actor: Actor) -> bool:
         # Another worktree or repository of the sender's device may be the one addressed.
         here = (sender["repo"], sender["branch"]) == (session.origin, session.branch)
         return here or not matches(request["target"], actor.device, session)
-    if action != REPLY:
-        return False  # only the claiming side gets this far
     if not actor.wrote(claimer):
         return True
     # One device holds both sides: tell them apart by repository, then by branch.

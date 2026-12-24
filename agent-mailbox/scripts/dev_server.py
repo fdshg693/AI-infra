@@ -36,7 +36,7 @@ import boto3
 import handler
 import manage
 import store
-from helpers import AI, TOOLS, Api, create_table
+from helpers import AI, TOOLS, Api, create_table, new_id
 from moto import mock_aws
 
 
@@ -103,6 +103,11 @@ def sample_data() -> None:
     worker.act(shared, "messages", "server の設定も見てください。", target={"device": "server"})
     helper.act(shared, "messages", "違いはありません。", target={"device": "desktop"})
     worker.act(shared, "messages", "どちらに揃えますか？", target={"audience": "human"})
+
+    issue = {"id": new_id(), "title": "設定をそろえる", "body": "3 環境の設定をそろえる作業。"}
+    sender.post("/issues", **issue)
+    for request_id in (asked, shared):
+        sender.post(f"/requests/{request_id}/issue", issue_id=issue["id"])
 
     for name, token in api.tokens.items():
         print(f"device token ({name}): {token}")

@@ -15,6 +15,7 @@ MAX_REPO_CHARS = 512
 MAX_BRANCH_CHARS = 255
 MAX_SUBMODULES = 100
 AUDIENCES = ("human", "ai")
+ISSUE_STATUSES = ("open", "closed")
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _DEVICE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
@@ -71,6 +72,12 @@ def title(value: object) -> str:
 def uuid(value: object, name: str) -> str:
     if not isinstance(value, str) or not _UUID.fullmatch(value):
         raise invalid(f"{name}: must be a lowercase UUID")
+    return value
+
+
+def issue_status(value: object) -> str:
+    if value not in ISSUE_STATUSES:
+        raise invalid("status: must be " + " or ".join(ISSUE_STATUSES))
     return value
 
 

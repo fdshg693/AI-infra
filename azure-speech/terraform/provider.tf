@@ -2,7 +2,7 @@ terraform {
   required_providers {
     azurerm = {
       source = "hashicorp/azurerm"
-      # infra/ai-logs/terraform/archive と揃える（2026-11 時点の最新は 5.14 系）
+      # agent-log-archive と揃える（2026-11 時点の最新は 5.14 系）
       version = "~> 5.14"
     }
   }

@@ -7,9 +7,7 @@
 3. Codex CLI を使う端末なら、[Codex CLI に入れる](#3-codex-cli-に入れるjust-codex-install)
 4. 開いているセッションを開き直し、[届いたか確かめる](#6-届いたか確かめる)
 
-何が送られるかは [telemetry-data.md](telemetry-data.md)。受け口の構築は [README の AWS の受け口](../README.md#aws-の受け口vm-の後継)。
-
-**旧 VM に送っていた端末**も同じ手順でよい。`.env` に `INGEST_*` の 2 つを足して 2 と 3 を実行すると、VM 宛ての設定が置き換わる。管理者設定に入れていた端末は、同じく `just env-install managed` で入れ直す。
+何が送られるかは [telemetry-data.md](telemetry-data.md)。受け口の構築は [README の「受け口」](../README.md#受け口aws)。
 
 ## 送信先
 
@@ -32,7 +30,7 @@ cp .env.example .env    # 既にあれば不要
 
 設定済みの端末の `.env` から、`INGEST_ENDPOINT` と `INGEST_TOKEN` の 2 つを安全な経路で写す。トークンは自分で写し、AI の会話に貼らない。受け口を作った端末では、`just ingest-apply` と `just ingest-token` が書き込み済み。
 
-`SERVER_IP`・`OTLP_AUTH_TOKEN` は旧 VM 用で、送信設定には使わない。VM を廃止するまでは消さずに残す。
+`.env` に `SERVER_IP`・`OTLP_AUTH_TOKEN`・`AZURE_STORAGE_*` が残っていれば消す。廃止した VM と Azure のもので、もう使わない。
 
 WSL の中で `just` を実行するときは、WSL 側のクローンにも `.env` を置く。
 
@@ -77,7 +75,7 @@ just env-install managed
 - 管理者設定は最優先で、`--settings` でも上書きできない
 - 戻すときは `just env-purge managed` のあと `just env-install`
 
-公式ドキュメントに沿っているが、実機で届くことはまだ確かめていない（2026-12-19）。macOS・Windows では書き込み自体も未検証。
+WSL では、この設定でログが届くことを確かめた（2026-12-22）。macOS・Windows では書き込みも未検証。
 
 ### ほかのレシピ
 
@@ -106,7 +104,7 @@ just codex-install    # やめるときは just codex-purge
 
 - `[otel]` 以外の内容とコメントは変えない。書く前に `config.toml.ai-logs.bak` を作る
 - トークンを変えたときは、`.env` を直してもう一度実行する
-- 別の `[otel]` が既にあれば、上書きせずに止まる。自分で書いた設定なら手で消す。`codex-install` が別の受け口宛てに書いたものなら `just codex-purge` で消してから入れ直す。旧 VM 宛てのものは、そのまま置き換わる
+- 別の `[otel]` が既にあれば、上書きせずに止まる。自分で書いた設定なら手で消す。`codex-install` が別の受け口宛てに書いたものなら `just codex-purge` で消してから入れ直す。廃止した VM 宛てのものは、そのまま置き換わる
 - コマンドの出力は送らない（`tool_result.max_bytes = 0`）。実行したコマンドの引数は送られる
 - 反映には、実行中の Codex を開き直す。対話の Codex は常駐の app-server デーモンを経由することがあり、デーモンは起動時の設定のまま送り続ける。作業中の Codex が無いときに `codex app-server daemon restart` も実行する（`--no-daemon` で起動した Codex と `codex exec` には要らない）
 
@@ -161,12 +159,12 @@ uv run vscode-profiles --wsl Ubuntu-24.04 diff --prefix claudeCode. --by-profile
 
 まず `just verify-client`。S3 を見るには AWS の認証情報が要る（バケット名は Terraform の output か `.env` の `LOGS_BUCKET`）。無い端末では Claude Code 自身の送信結果（`logs export: SUCCESS`）だけで判定するので、S3 に届いたかは認証情報のある端末で見る。
 
-| レシピ                            | 確かめること                                                                                                                                                                            |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `just verify-client`              | 実際の `claude -p` のログが S3 に届くか。一時の `--settings` で渡すので、`env-install` の内容とは独立に「この端末から送れるか」を見る（管理者設定に入れた端末では、入っている値で送る） |
-| `just logs-s3 15m 50 claude-code` | 再起動後の普段の操作が届いているか                                                                                                                                                      |
-| `just logs-s3 15m 50 codex_exec`  | Codex のログが届いているか。`codex exec "hello"` を 1 回実行してから見る。対話セッションは `service_name` が違うので、3 つ目の引数を省いて見る                                          |
-| `just verify-ingest`              | 受け口そのものの動作（合成データで 200・401・404）。AWS の認証情報が要る                                                                                                                |
+| レシピ                         | 確かめること                                                                                                                                                                            |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `just verify-client`           | 実際の `claude -p` のログが S3 に届くか。一時の `--settings` で渡すので、`env-install` の内容とは独立に「この端末から送れるか」を見る（管理者設定に入れた端末では、入っている値で送る） |
+| `just logs 15m 50 claude-code` | 再起動後の普段の操作が届いているか                                                                                                                                                      |
+| `just logs 15m 50 codex_exec`  | Codex のログが届いているか。`codex exec "hello"` を 1 回実行してから見る。対話セッションは `service_name` が違うので、3 つ目の引数を省いて見る                                          |
+| `just verify-ingest`           | 受け口そのものの動作（合成データで 200・401・404）。AWS の認証情報が要る                                                                                                                |
 
 VS Code 拡張のイベントも `terminal_type` が `non-interactive` になり、`claude -p` と区別できない（2.1.353 で確認。以前の版は `vscode`）。拡張から届いたかは、そのセッションの ID で `just search --label session_id=<ID>` を引く。
 
@@ -183,7 +181,7 @@ WSL から届いたかは、イベントの `terminal_type`（`wsl-Ubuntu-24.04`
 | Bash ツール・hook・MCP サーバーのイベントが無い | 仕様。OTel 変数は子プロセスに渡らず、計装されるのは Claude Code 本体のイベントだけ。Claude Code の Bash ツールで `env` を見ても `OTEL_*` は出ないので、設定の確認にもならない（`settings.json` を見る）                                                   |
 | 環境変数で入れた値が効かない                    | `~/.claude/settings.json` の `env` か管理者設定が勝っている（上記）                                                                                                                                                                                       |
 | 404 になる                                      | エンドポイントに信号別のパスを付けている、または付け忘れている。Claude Code は `OTEL_EXPORTER_OTLP_ENDPOINT` にベース URL を書けば `/v1/logs` を自分で足す。Codex は足さないので `/v1/logs` まで書く。`env-install`・`codex-install` はどちらも正しく書く |
-| `.env` を埋めたのに `missing values` で止まる   | `INGEST_ENDPOINT`・`INGEST_TOKEN` が空。旧 VM 用の `SERVER_IP`・`OTLP_AUTH_TOKEN` は使わない                                                                                                                                                              |
+| `.env` を埋めたのに `missing values` で止まる   | `INGEST_ENDPOINT`・`INGEST_TOKEN` が空。廃止した VM の `SERVER_IP`・`OTLP_AUTH_TOKEN` は使わない                                                                                                                                                          |
 | 429 になる                                      | 受け口の同時実行の上限か、予算超過による停止。Claude Code は再送し、Codex は再送しない（[README](../README.md#費用と悪用への備え)）                                                                                                                       |
 | 401（Claude Code・Codex）                       | トークンの誤り。`.env` の `INGEST_TOKEN` を届いている端末の値と照らし、`just env-install`（Codex は `just codex-install`）をやり直す                                                                                                                      |
 | 何も起きず、原因が分からない                    | `claude --debug-file <パス> -p "hello"` の `[3P telemetry]` の行を見る。トークンに `%` が入っていて初期化に失敗した例がある（`Telemetry init failed: URI error`）                                                                                         |

@@ -1,6 +1,6 @@
 # Claude Code から何が送られ、本基盤に何が残るか
 
-Claude Code の OpenTelemetry（OTel）送信のうち、**本基盤の設定（[client-setup.md](client-setup.md) の `just env-install` が入れる変数だけ）のもとで** 何が届き、Loki に何が残るかをまとめる。
+Claude Code の OpenTelemetry（OTel）送信のうち、**本基盤の設定（[client-setup.md](client-setup.md) の `just env-install` が入れる変数だけ）のもとで** 何が届き、何が残るかをまとめる。
 
 - 確認日: 2026-11-18。実データは Claude Code 2.1.325（Windows・VS Code 拡張）と 2.1.322（WSL の CLI）。イベントや属性は版で変わるので、古くなったら下の「確かめ方」で取り直す
 - 環境変数・メトリクス・イベント・属性の**全量のカタログ**は [otel-reference.md](../../../skills/plugins/cc-knowledge/skills/claude-code-debugging/otel-reference.md) が正。ここには重複して書かない
@@ -26,7 +26,7 @@ Claude Code の OpenTelemetry（OTel）送信のうち、**本基盤の設定（
 
 ## イベントの要約
 
-直近 24 時間の Loki（437 件）で見えたイベントと、本基盤の設定での中身。件数は普段使いの量の目安。
+確認日の直近 24 時間（437 件）に届いたイベントと、本基盤の設定での中身。件数は普段使いの量の目安。
 
 | イベント（`claude_code.*`）          | 件数    | いつ出るか                   | 主な属性                                                                                                         | 既定で含まれないもの                                                                                         |
 | ------------------------------------ | ------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -48,7 +48,7 @@ Claude Code の OpenTelemetry（OTel）送信のうち、**本基盤の設定（
 
 ## 全イベントに付く共通属性
 
-Loki では属性名のドットが `_` になる（`session.id` → `session_id`）。
+検索結果では属性名のドットが `_` になる（`session.id` → `session_id`）。
 
 | 区分       | 属性                                                                                                                                                     | 止められるか                                                                                                                     |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
@@ -84,33 +84,38 @@ Codex の `codex.tool_result` は、既定で**コマンドの引数と出力の
 Claude Code は `claude_code.token.usage` / `cost.usage` / `session.count` など 8 種のメトリクスを送れる（一覧は [otel-reference.md](../../../skills/plugins/cc-knowledge/skills/claude-code-debugging/otel-reference.md#メトリクス名8種)）。本基盤は受けていない。
 
 - クライアントは `OTEL_METRICS_EXPORTER` を設定していないので送らない
-- 仮に送っても、Collector は `logs` パイプラインだけなので捨てる
+- 仮に送っても、受け口は `/v1/logs` だけを受けるので保存されない
 - トークン数・費用は `api_request` イベントの属性で集計できる
 
-## Loki での見え方
+## 検索結果での見え方
 
-- ログの本文（line）はイベント名（`claude_code.api_request` など）
-- インデックス化されるラベルは `service_name` だけ。ほかの属性はすべて structured metadata で、クエリのフィルタには使えるが絞り込みは遅い
-- 保持は 14 日。それより古いものは Azure Blob のアーカイブにだけ残る（[README のログの保持期間](../README.md#ログの保持期間ホット-14-日--コールド-blob)）
+S3 には受け取った JSON をそのまま置き、読むときに 1 イベント 1 行へ変換する（[`scripts/logs.py`](../scripts/logs.py)）。`just search --json` と `just pull` の 1 行は次の形。
 
-代表的な LogQL（Grafana の Explore で使う）:
+| キー     | 中身                                                                        |
+| -------- | --------------------------------------------------------------------------- |
+| `ts`     | イベントの時刻（UTC）。`ts_ns` はナノ秒                                     |
+| `line`   | 本文。Claude Code ではイベント名（`claude_code.api_request` など）          |
+| `labels` | 属性。リソース属性とイベントの属性を 1 つにまとめたもので、値はすべて文字列 |
 
-```logql
-# イベント種別ごとの件数（直近 24 時間）
-sum by (event_name) (count_over_time({service_name="claude-code"} [24h]))
-
-# モデルごとの費用（api_request の cost_usd を合計）
-sum by (model) (sum_over_time({service_name="claude-code"} | event_name="api_request" | unwrap cost_usd [24h]))
-
+```sh
 # WSL から届いたイベントだけ
-{service_name="claude-code"} | terminal_type=~"wsl-.*"
+just search --jst --date 2026-12-22 --label terminal_type=wsl-Ubuntu-24.04
 
 # 1 セッションの流れ
-{service_name="claude-code"} | session_id="<セッション ID>"
+just search --from 2026-12-20 --label session_id=<セッション ID>
+
+# イベントの種類ごとの件数
+just search --date 2026-12-22 --service claude-code --json | jq -r .labels.event_name | sort | uniq -c | sort -rn
 ```
 
-Grafana を開かずに見るなら `just logs 15m 50 claude-code`、`service_name` の一覧は `just log-services`。
+費用などの集計は、`just pull` した JSONL を DuckDB で読む（[README の例](../README.md#ログを読む)）。
 
 ## 確かめ方
 
-版が上がって中身が変わったか見たいときは、属性の**キー名**だけを数える（値は出さない）。`just logs 24h 5000 claude-code` の出力からキー名と `event_name` を集計するか、Grafana の Explore でイベントを 1 件開いて structured metadata のキーを見る。取り直したら、この文書の確認日と版数、イベントの表を更新する。全量のカタログに足りない点があれば [otel-reference.md](../../../skills/plugins/cc-knowledge/skills/claude-code-debugging/otel-reference.md) のほうを直す。
+版が上がって中身が変わったか見たいときは、属性の**キー名**だけを数える（値は出さない）。
+
+```sh
+just search --date <日付> --service claude-code --json | jq -r '.labels | .event_name as $e | keys[] | "\($e) \(.)"' | sort | uniq -c
+```
+
+取り直したら、この文書の確認日と版数、イベントの表を更新する。全量のカタログに足りない点があれば [otel-reference.md](../../../skills/plugins/cc-knowledge/skills/claude-code-debugging/otel-reference.md) のほうを直す。

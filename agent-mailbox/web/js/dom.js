@@ -1,6 +1,6 @@
 // 要素を作る部品。文字列は必ずテキストとして入り、HTML として解釈されない。
 
-import { linkify, STATUS_LABELS, timeText, waitingFor } from './logic.js';
+import { ISSUE_STATUS_LABELS, linkify, STATUS_LABELS, timeText, waitingFor } from './logic.js';
 
 /** 属性は文字列、`on…` は関数、真偽値は付ける／付けない。子の null と false は無視する。 */
 export function h(tag, attributes = {}, ...children) {
@@ -38,6 +38,9 @@ export function statusBadges(request) {
     h('span', { class: `badge ${request.status}` }, STATUS_LABELS[request.status]),
   ];
 }
+
+export const issueBadge = (issue) =>
+  h('span', { class: `badge ${issue.status}` }, ISSUE_STATUS_LABELS[issue.status]);
 
 export const field = (label, control, hint) =>
   h('label', { class: 'field' }, h('span', {}, label), control, hint && h('small', {}, hint));

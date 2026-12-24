@@ -6,13 +6,21 @@ const MAX_LIMIT = 100;
 
 export function listView({ api, root, alive, go, report, route }) {
   const { filter } = route;
-  const rows = h('ul', { class: 'requests' });
-  const message = h('div');
-  const more = h('div', { class: 'buttons' });
-  let shown = 0;
-  let latest = 0; // 追い越された応答を捨てる
+  const { elements, load } = pagedList({
+    fetchPage: async (page) => {
+      const { requests, next_cursor } = await api.list({ ...filter, ...page });
+      return { items: requests, next_cursor };
+    },
+    row: requestRow,
+    empty: '依頼はありません。',
+    alive,
+    report,
+  });
+
+  const notice = h('div');
 
   root.replaceChildren(
+    notice,
     h(
       'div',
       { class: 'heading' },
@@ -20,9 +28,7 @@ export function listView({ api, root, alive, go, report, route }) {
       h('a', { class: 'button primary', href: '#/new' }, '新しい依頼'),
     ),
     filterForm(),
-    message,
-    rows,
-    more,
+    ...elements,
   );
 
   function filterForm() {
@@ -60,20 +66,40 @@ export function listView({ api, root, alive, go, report, route }) {
     );
   }
 
+  function attention({ count }) {
+    notice.replaceChildren(
+      ...(count
+        ? [h('a', { class: 'attention', href: '#/human' }, `人間宛の依頼が ${count} 件あります`)]
+        : []),
+    );
+  }
+
+  load();
+  return { refresh: () => load(), attention };
+}
+
+/** 「さらに読み込む」付きの一覧。`fetchPage` は `{items, next_cursor}` を返す。 */
+export function pagedList({ fetchPage, row, empty, alive, report }) {
+  const rows = h('ul', { class: 'requests' });
+  const message = h('div');
+  const more = h('div', { class: 'buttons' });
+  let shown = 0;
+  let latest = 0; // 追い越された応答を捨てる
+
   async function load(cursor) {
     const turn = ++latest;
     const limit = cursor ? PAGE : Math.min(Math.max(shown, PAGE), MAX_LIMIT);
     try {
-      const page = await api.list({ ...filter, limit, ...(cursor && { cursor }) });
+      const page = await fetchPage({ limit, ...(cursor && { cursor }) });
       if (!alive() || turn !== latest) return;
       message.replaceChildren();
       if (!cursor) {
         rows.replaceChildren();
         shown = 0;
       }
-      rows.append(...page.requests.map(row));
-      shown += page.requests.length;
-      if (!shown) message.replaceChildren(h('p', { class: 'muted' }, '依頼はありません。'));
+      rows.append(...page.items.map(row));
+      shown += page.items.length;
+      if (!shown) message.replaceChildren(h('p', { class: 'muted' }, empty));
       more.replaceChildren();
       if (page.next_cursor) {
         const next = h('button', { type: 'button' }, 'さらに読み込む');
@@ -85,11 +111,10 @@ export function listView({ api, root, alive, go, report, route }) {
     }
   }
 
-  load();
-  return { refresh: () => load() };
+  return { elements: [message, rows, more], load };
 }
 
-function row(request) {
+export function requestRow(request) {
   return h(
     'li',
     {},
