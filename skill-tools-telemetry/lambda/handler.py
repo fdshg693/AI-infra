@@ -56,8 +56,8 @@ dynamodb = boto3.client(
 )
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-_SKILL_KINDS = ("skill", "hook")
-_FB_KINDS = ("skill", "tool", "workflow", "hook")
+_EVENT_KINDS = ("skill", "hook", "template")
+_FB_KINDS = ("skill", "tool", "workflow", "hook", "template")
 
 # name -> (required, maximum UTF-8 bytes)
 _COMMON_TEXT = {
@@ -86,7 +86,7 @@ _TYPE_TEXT = {
         "body": (True, MAX_FB_BODY_BYTES),
     },
 }
-_KINDS = {"event": _SKILL_KINDS, "fb": _FB_KINDS}
+_KINDS = {"event": _EVENT_KINDS, "fb": _FB_KINDS}
 
 # UTC day whose limit this execution environment has already seen reached.
 _exhausted_day: str | None = None
