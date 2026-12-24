@@ -167,4 +167,3 @@ headers = { "Authorization" = "Bearer <INGEST_TOKENの値>" }
 - Claude Code の `OTEL_*` は、Bash ツール・hook・MCP サーバーなどの子プロセスに伝わらない。記録されるのは CLI 本体のイベントだけ。
 - `~/.claude/settings.json` の `env` は、プロセスの環境変数より優先される。単発で別の送信先を試すときは `claude --settings <一時ファイル>` で渡す（`verify_client.sh` がそうしている）。
 - PowerShell の `[Environment]::SetEnvironmentVariable(name, $null, "User")` は、変数を消さずに空の値で残す。消すときは `[NullString]::Value` を渡す（`client_env.py` が、旧方式のユーザー環境変数を消すときに使う）。
-- `.gitignore` には、廃止した VM と Azure アーカイブの Terraform の行を残してある。それらを管理していた端末に、鍵を含む state が残っていることがあるため。

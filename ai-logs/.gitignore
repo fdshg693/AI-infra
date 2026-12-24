@@ -6,13 +6,6 @@ temp/
 __pycache__/
 *.py[cod]
 
-# The VM and the Azure archive are gone, but devices that managed them may still hold their state and keys here.
-terraform/*.tfvars
-terraform/.terraform/
-terraform/*.tfstate
-terraform/*.tfstate.*
-terraform/*.tfplan
-terraform/archive/
 # terraform/ingest/backend/prod.hcl is committed on purpose: it holds no bucket name or account ID.
 terraform/ingest/*.tfvars
 terraform/ingest/.terraform/
