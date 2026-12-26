@@ -10,7 +10,7 @@ import re
 from errors import ApiError
 
 MINIMUM_CLI = "0.3.0"  # older ones are refused
-RECOMMENDED_CLI = "0.3.0"  # older ones work, and the CLI itself tells the user to update
+RECOMMENDED_CLI = "0.4.0"  # older ones work, and the CLI itself tells the user to update
 
 _NUMBER = "([0-9]{1,6})"
 _USER_AGENT = re.compile(rf"agent-mailbox/{_NUMBER}\.{_NUMBER}\.{_NUMBER}")
