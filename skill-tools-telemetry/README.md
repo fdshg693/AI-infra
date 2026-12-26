@@ -63,7 +63,7 @@ just info    # URL とテーブル名
 
 ## 端末側の設定
 
-**要らない。** 送信先の URL とキーは `skill-tools` に組み込んである。AWS の認証情報が要るのは、基盤の変更と `just export` だけ。
+送る端末では、`skill-tools` のグローバル設定に `telemetry: {enabled: true}` を書く（0.34.0 から、書いていない端末は送らない）。送信先の URL とキーは `skill-tools` に組み込んである。AWS の認証情報が要るのは、基盤の変更と `just export` だけ。
 
 ## API
 
