@@ -63,7 +63,7 @@ just info    # URL とテーブル名
 
 ## 端末側の設定
 
-送る端末では、`skill-tools` のグローバル設定に `telemetry: {enabled: true}` を書く（0.34.0 から、書いていない端末は送らない）。送信先の URL とキーは `skill-tools` に組み込んである。AWS の認証情報が要るのは、基盤の変更と `just export` だけ。
+送る端末では、`skill-tools` のグローバル設定に `telemetry: {enabled: true}` を書く（0.34.0 から、書いていない端末は送らない）。送信先の URL とキーは `skill-tools` に組み込んである。AWS の認証情報が要るのは、基盤の変更と、届いた記録の[閲覧](#閲覧)だけ。
 
 ## API
 
@@ -84,6 +84,8 @@ just info    # URL とテーブル名
 テーブルのキーは `pk = <type>#<target>`、`sk = <ISO 時刻>#<id>`。`pk = quota#<日付>` は 1 日の上限のカウンタ。
 
 ## 閲覧
+
+FB だけなら `skill-tools feedback list --cloud`（0.35.0 以降）で、手元の FB と合わせて読める。要るのは AWS CLI のログインと、テーブルへの `dynamodb:Scan`（[skill-tools の telemetry.md](../../tools/skill-tools/docs/telemetry.md#届いたフィードバックを読む)）。イベントも含めた全件は次で書き出す。
 
 ```sh
 just export   # temp/export.jsonl に全レコードを書き出す（FB の本文を含む。gitignore 済み）
