@@ -72,8 +72,8 @@ steps: # 上から実行順
 
 - **済んだこと**: `adopt`（`5ed8aec`）、1.0.1 への更新（`0a7b70f`）、GitHub Actions での確認（`mac` は成功、整形を崩した使い捨てのブランチは失敗）
 - **残り**: `terraform-checks-update.yml` の追加
-- **次にやること**: 部品の `guides/adopt.md` の例を写し、手動で動かす
-- **再開条件**: templates の部品が公開の `main` に入った後
+- **次にやること**: 部品の `guides/adopt.md` の例を写して `infra` の `main` に入れ、手動で動かす（`workflow_dispatch` は、既定のブランチにあるワークフローしか動かせない）
+- **再開条件**: templates の `main` に部品が入り、アンブレラの `main` のポインタもそれを指した後。`skill-tools-telemetry/` で `uv run --no-project --python 3.13 .kit/check_update.py` が `not-in-catalog` を出さなければ満たしている（2026-12-28 の時点では出る）
 
 ## 報告事項
 
