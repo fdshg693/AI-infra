@@ -80,7 +80,7 @@ def _create(call: Call) -> dict:
         validate.title(call.body.get("title")),
         validate.text(call.body.get("body"), "body"),
         validate.target(call.body.get("target")),
-        validate.not_before(call.body.get("not_before")),
+        validate.moment(call.body.get("not_before"), "not_before"),
         None if issue_id is None else validate.uuid(issue_id, "issue_id"),
     )
 
@@ -109,7 +109,42 @@ def _write(call: Call) -> dict:
         validate.uuid(call.body.get(id_name), id_name),
         validate.text(call.body.get("body"), "body", required=required),
         None if target is None else validate.target(target),
-        validate.not_before(not_before),
+        validate.moment(not_before, "not_before"),
+    )
+
+
+def _dismiss(call: Call) -> dict:
+    undo = call.body.get("undo", False)
+    if type(undo) is not bool:
+        raise invalid("undo: must be true or false")
+    scope, until = call.body.get("scope"), call.body.get("until")
+    if undo:
+        if until is not None:
+            raise invalid("until: cannot be given with undo")
+        wanted = None if scope is None else validate.scope(scope)
+        return mailbox.undo_dismiss(call.actor, call.arguments[0], wanted)
+    return mailbox.dismiss(
+        call.actor,
+        call.arguments[0],
+        validate.scope(scope),
+        validate.moment(until, "until"),
+        _version(call),
+        _integer(call, "message_count"),
+    )
+
+
+def _snooze(call: Call) -> dict:
+    until = validate.moment(call.body.get("until"), "until")
+    if until is None:
+        raise invalid("until: required")
+    return mailbox.snooze(
+        call.actor,
+        call.arguments[0],
+        validate.uuid(call.body.get("message_id"), "message_id"),
+        validate.text(call.body.get("body"), "body", required=False),
+        until,
+        _version(call),
+        _integer(call, "message_count"),
     )
 
 
@@ -138,17 +173,21 @@ def _edit(call: Call) -> dict:
         "title": validate.title,
         "body": lambda value: validate.text(value, "body"),
         "target": validate.target,
-        "not_before": validate.not_before,
+        "not_before": lambda value: validate.moment(value, "not_before"),
     }
     changes = {name: check(call.body[name]) for name, check in checks.items() if name in call.body}
     return mailbox.edit(call.arguments[0], version, changes)
 
 
 def _version(call: Call) -> int:
-    version = call.body.get("version")
-    if type(version) is not int:
-        raise invalid("version: must be an integer")
-    return version
+    return _integer(call, "version")
+
+
+def _integer(call: Call, name: str) -> int:
+    value = call.body.get(name)
+    if type(value) is not int:
+        raise invalid(f"{name}: must be an integer")
+    return value
 
 
 def _edit_message(call: Call) -> dict:
@@ -159,7 +198,7 @@ def _edit_message(call: Call) -> dict:
     checks = {
         "body": lambda value: validate.text(value, "body"),
         "target": validate.target,
-        "not_before": validate.not_before,
+        "not_before": lambda value: validate.moment(value, "not_before"),
     }
     changes = {name: check(call.body[name]) for name, check in checks.items() if name in call.body}
     return mailbox.edit_message(request_id, message_id, version, changes)
@@ -225,6 +264,8 @@ ROUTES: list[tuple[str, str, str, Callable[[Call], dict], bool]] = [
         _write,
         True,
     ),
+    ("device", "POST", f"/requests/{_ID}/dismiss", _dismiss, True),
+    ("device", "POST", f"/requests/{_ID}/snooze", _snooze, True),
     ("device", "POST", f"/requests/{_ID}/read", _read, True),
     ("device", "POST", f"/requests/{_ID}/issue", _set_issue, True),
     ("device", "GET", "/issues", _list_issues, False),

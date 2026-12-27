@@ -19,6 +19,7 @@ RETENTION_SECONDS = 90 * 86_400
 MAX_REPLIES = 200  # keeps a whole thread below the 6 MB response limit of Lambda
 MAX_ATTEMPTS = 6
 MAX_INBOX = 50
+MAX_HIDDEN = 50  # records of one request
 INBOX_SCOPES = ("session", "all")
 INBOX_ALL = "all"
 
@@ -39,7 +40,17 @@ _SUMMARY = (
     "closed_at",
     "expires_at",
 )
-_MESSAGE = ("id", "kind", "author", "target", "not_before", "body", "created_at", "edited_at")
+_MESSAGE = (
+    "id",
+    "kind",
+    "author",
+    "target",
+    "not_before",
+    "until",
+    "body",
+    "created_at",
+    "edited_at",
+)
 # Message kinds -> what an edit may change besides the body (see states.TAKES_TARGET/TIME).
 _TARGET_KINDS = (states.REPLY, "done", "declined", "released")
 _TIME_KINDS = (states.REPLY, "released")
@@ -160,11 +171,13 @@ def detail(request_id: str) -> dict:
     messages = [item for item in items if item["sk"].startswith("message#")]
     messages.sort(key=lambda message: (message["created_at"], message["id"]))
     notice = next((item for item in items if item["sk"] == "notice"), None)
+    notice_id = notice["message_id"] if notice else None
     return {
         "request": _view(meta, body=True),
         "messages": [{key: message.get(key) for key in _MESSAGE} for message in messages],
         # The UI's source of what is unread: a deleted message breaks "the last one has it".
-        "notice_message_id": notice["message_id"] if notice else None,
+        "notice_message_id": notice_id,
+        "hidden": _hidden_view(meta, notice_id, store.timestamp()),
     }
 
 
@@ -263,6 +276,9 @@ def inbox(actor: Actor, scope: str = "session") -> dict:
 
     ``scope`` ``all`` drops the matching against this session: every environment's
     requests and replies, except those for a human. Held requests stay out either way.
+
+    What this session's environment hides is left out, and ``snoozed_until`` marks what is
+    back because that time is over. ``all`` shows it, with the records as ``hidden``.
     """
 
     device, session, now = actor.device, actor.session, store.timestamp()
@@ -289,7 +305,38 @@ def inbox(actor: Actor, scope: str = "session") -> dict:
             return not states.for_human(notice["target"])
         return states.is_told(notice, device, session)
 
-    def told_at(request: dict, notice: dict | None = None) -> str:
+    def entries(name: str, requests: Iterable[dict]) -> list[tuple[dict, dict]]:
+        """Newest first, each with what there is to say about its hiding."""
+
+        found = []
+        for request in requests:
+            notice = notices.get(request["id"])
+            notice_id = notice["message_id"] if notice else None
+            if everything:
+                records = _hidden_view(request, notice_id, now)
+                extra = {"hidden": [record for record in records if name in record["hides"]]}
+            else:
+                marks = states.shown(request, notice_id)
+                records = [
+                    record
+                    for record in request.get("hidden") or []
+                    if name in states.hides(record, marks)
+                    and states.covers(record, device, session)
+                ]
+                if not all(states.is_over(record, now) for record in records):
+                    continue
+                untils = [record["until"] for record in records]
+                extra = {"snoozed_until": max(untils, default=None)}
+            found.append((request, extra))
+
+        def key(entry: tuple[dict, dict]) -> str:
+            request, extra = entry
+            notice = notices[request["id"]] if name == "reply" else None
+            return max(told_at(request, notice), extra.get("snoozed_until") or "")
+
+        return sorted(found, key=key, reverse=True)
+
+    def told_at(request: dict, notice: dict | None) -> str:
         times = [request["updated_at"], notice["from"] if notice else ""]
         if request["status"] == states.OPEN:
             times.append(request.get("not_before") or "")
@@ -312,19 +359,14 @@ def inbox(actor: Actor, scope: str = "session") -> dict:
             if request_id in stored and not states.is_held(stored[request_id], now)
         ]
 
-    waiting = sorted(filter(is_waiting, current(open_ids)), key=told_at, reverse=True)
-    claimed = filter(is_mine, current(claimed_ids))
-    replied = sorted(
-        current(notices),
-        key=lambda request: told_at(request, notices[request["id"]]),
-        reverse=True,
-    )
+    waiting = entries("open", filter(is_waiting, current(open_ids)))
+    claimed = entries("claimed", filter(is_mine, current(claimed_ids)))
     found = {
-        "open": [_view(request) for request in waiting],
-        "claimed": [_view(request) for request in claimed],
+        "open": [_view(request) | extra for request, extra in waiting],
+        "claimed": [_view(request) | extra for request, extra in claimed],
         "replies": [
-            {"request": _view(request), "messages": [_notice_view(notices[request["id"]])]}
-            for request in replied
+            {"request": _view(request), "messages": [_notice_view(notices[request["id"]])]} | extra
+            for request, extra in entries("reply", current(notices))
         ],
     }
     result: dict = {"scope": scope}
@@ -341,6 +383,18 @@ def _notice_view(notice: dict) -> dict:
         "not_before": notice["from"] if notice["from"] > notice["created_at"] else None,
         "preview": notice.get("preview", ""),
     }
+
+
+def _hidden_view(request: dict, notice_id: str | None, now: str) -> list[dict]:
+    """The records that hide something now. ``hides`` says what: open, claimed, reply."""
+
+    marks = states.shown(request, notice_id)
+    return [
+        {"scope": record["scope"], "hides": hides}
+        | {key: record.get(key) for key in ("until", "at", "by")}
+        for record in request.get("hidden") or []
+        if not states.is_over(record, now) and (hides := states.hides(record, marks))
+    ]
 
 
 def _pause(attempt: int) -> None:
@@ -437,6 +491,167 @@ def write(
     raise busy()
 
 
+def _require_seen(request: dict, version: int, message_count: int) -> None:
+    """Refuse to hide what came after the caller looked. A reply leaves the version alone,
+    and a deleted message changes it, so it takes both numbers."""
+
+    if (request["version"], request["message_count"]) != (version, message_count):
+        latest = _view(request, body=True)
+        raise ApiError(409, "version_conflict", "the request has changed", request=latest)
+
+
+def _hide(
+    actor: Actor, request: dict, notice: dict | None, scope: dict, until: str | None, now: str
+) -> tuple[list[dict], dict | None]:
+    """The records with a new one for the scope, and the reply that it hides, if any."""
+
+    if until is not None and until <= now:
+        raise invalid("until: must be in the future")
+    marks = states.shown_in(scope, request, notice, now)
+    if not marks:
+        raise ApiError(409, "nothing_to_hide", "nothing of the request is shown there now")
+    present = states.shown(request, notice["message_id"] if notice else None)
+    records = [
+        record
+        for record in request.get("hidden") or []
+        if record["scope"] != scope and states.hides(record, present)
+    ]
+    if len(records) >= MAX_HIDDEN:
+        # Those that are over still say why the request is back, so they go last.
+        records = [record for record in records if not states.is_over(record, now)]
+    if len(records) >= MAX_HIDDEN:
+        raise ApiError(409, "hidden_full", "hidden for too many environments; use a wider scope")
+    records.append({"scope": scope, "until": until, "at": now, "by": actor.party()} | marks)
+    return records, _notice_view(notice) if "reply" in marks else None
+
+
+def _hidden_result(request: dict, notice: dict | None, scope: dict, now: str) -> dict:
+    notice_id = notice["message_id"] if notice else None
+    return {
+        "request": _view(request),
+        "scope": scope,
+        "hidden": _hidden_view(request, notice_id, now),
+    }
+
+
+def dismiss(
+    actor: Actor,
+    request_id: str,
+    scope: dict,
+    until: str | None,
+    version: int,
+    message_count: int,
+) -> dict:
+    """Stop telling the environments of the scope what they are told now. Safe to repeat.
+
+    Nothing else changes, not even the version: an edit in progress goes on.
+    """
+
+    if "device" in scope:
+        devices.require_active(scope["device"])
+    for attempt in range(MAX_ATTEMPTS):
+        request = _require(request_id)
+        _require_seen(request, version, message_count)
+        # After the request: a notice that is replaced in between makes the commit fail.
+        notice, now = store.get_notice(request_id), store.timestamp()
+        records, reply = _hide(actor, request, notice, scope, until, now)
+        changed = request | {"hidden": records}
+        try:
+            store.commit(request, changed)
+        except store.Conflict:
+            _pause(attempt)
+            continue
+        return _hidden_result(changed, notice, scope, now) | {"reply": reply}
+    raise busy()
+
+
+def undo_dismiss(actor: Actor, request_id: str, scope: dict | None) -> dict:
+    """Drop the record of exactly this scope (see ``states.default_scope``). Safe to repeat."""
+
+    for attempt in range(MAX_ATTEMPTS):
+        request = _require(request_id)
+        wanted = scope or states.default_scope(request, actor)
+        records = request.get("hidden") or []
+        left = [record for record in records if record["scope"] != wanted]
+        changed = request | {"hidden": left}
+        if len(left) < len(records):
+            try:
+                store.commit(request, changed)
+            except store.Conflict:
+                _pause(attempt)
+                continue
+        result = _hidden_result(changed, store.get_notice(request_id), wanted, store.timestamp())
+        return result | {"removed": len(records) - len(left)}
+    raise busy()
+
+
+def snooze(
+    actor: Actor,
+    request_id: str,
+    message_id: str,
+    body: str,
+    until: str,
+    version: int,
+    message_count: int,
+) -> dict:
+    """Hide the request until then from its claimer, or while it is open from the caller,
+    and leave a message that tells nobody. Resending the same ID is harmless.
+    """
+
+    for attempt in range(MAX_ATTEMPTS):
+        request = _require(request_id)
+        if existing := store.get_message(request_id, message_id):
+            if existing["kind"] != states.SNOOZED or not actor.wrote(existing["author"]):
+                raise ApiError(409, "id_conflict", "the message ID is already used")
+            return _resent_snooze(request, existing)
+        # The web UI is no environment from which an open request could be hidden.
+        starts_from = (states.CLAIMED,) if actor.device is None else (states.OPEN, states.CLAIMED)
+        if request["status"] not in starts_from:
+            message = f"cannot snooze: the request is {request['status']}"
+            raise ApiError(409, "invalid_state", message)
+        _require_seen(request, version, message_count)
+        if request["message_count"] >= MAX_REPLIES:
+            raise ApiError(409, "thread_full", "too many messages; send a new request")
+        scope = states.default_scope(request, actor)
+        notice, now = store.get_notice(request_id), store.timestamp()
+        records, reply = _hide(actor, request, notice, scope, until, now)
+        changed = request | {
+            "hidden": records,
+            "version": request["version"] + 1,
+            "updated_at": now,
+            "message_count": request["message_count"] + 1,
+        }
+        message = {
+            "id": message_id,
+            "kind": states.SNOOZED,
+            "author": actor.party(),
+            "until": until,
+            "scope": scope,  # for a resend
+            "body": body,
+            "created_at": now,
+            "expires_at": request.get("expires_at"),
+        }
+        try:
+            store.commit(request, changed, message)
+        except store.Conflict:
+            _pause(attempt)
+            continue
+        return _hidden_result(changed, notice, scope, now) | {"reply": reply}
+    raise busy()
+
+
+def _resent_snooze(request: dict, message: dict) -> dict:
+    """The lost response again, with the hidden reply while it is still unread."""
+
+    notice = store.get_notice(request["id"])
+    hidden = notice and any(
+        record["scope"] == message["scope"] and record.get("reply") == notice["message_id"]
+        for record in request.get("hidden") or []
+    )
+    result = _hidden_result(request, notice, message["scope"], store.timestamp())
+    return result | {"reply": _notice_view(notice) if hidden else None}
+
+
 def edit(request_id: str, version: int, changes: dict) -> dict:
     """Change the title, body, target or time of a request (web UI only).
 
@@ -464,6 +679,8 @@ def edit(request_id: str, version: int, changes: dict) -> dict:
         changed["preview"] = changed["body"][:PREVIEW_CHARS]
         changed["version"] = version + 1
         changed["updated_at"] = store.timestamp()
+        if any(changed.get(name) != request.get(name) for name in ("target", "not_before")):
+            changed["opened_at"] = changed["updated_at"]  # told again where it was hidden
         try:
             store.commit(request, changed)
         except store.Conflict:
@@ -530,7 +747,8 @@ def edit_message(request_id: str, message_id: str, version: int, changes: dict) 
         new_notice: dict | object | None = store.KEEP
         notice_of = None
         if readdress and messages[-1]["id"] == message_id:
-            # Readdressed: tell the new addressee, even if the old one has read it.
+            # Readdressed: tell the new addressee, even if the old one has read or hidden it.
+            changed["hidden"] = states.forget(request, "reply", message_id)
             if edited.get("target") is None:
                 new_notice = None
             else:

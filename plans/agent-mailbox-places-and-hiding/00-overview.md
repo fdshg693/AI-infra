@@ -3,7 +3,7 @@ type: Plan
 status: implementing-in-progress
 steps: # 上から実行順
   01-folder-targets: done
-  02-hide-notices: todo
+  02-hide-notices: done
   03-match-places: todo
   04-web-ui: todo
   05-deploy: todo
@@ -51,7 +51,7 @@ steps: # 上から実行順
 
 ### 新規
 
-- `agent-mailbox/lambda/folders.py`・`agent-mailbox/tests/test_folders.py`
+- `agent-mailbox/lambda/folders.py`・`agent-mailbox/tests/test_folders.py`・`test_hiding.py`
 
 ## ルール更新ポイント
 

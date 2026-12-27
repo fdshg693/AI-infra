@@ -130,34 +130,45 @@ def target_path(value: object, name: str) -> str:
     return path
 
 
-def target(value: object) -> dict:
+def target(value: object, name: str = "target") -> dict:
     """The conditions that were given. An empty target matches every environment."""
 
-    value = obj({} if value is None else value, "target")
+    value = obj({} if value is None else value, name)
     if unknown := set(value) - {"repo", "device", "branch", "folder", "path", "audience"}:
         # A misspelled condition would silently widen the target.
-        raise invalid(f"target: {len(unknown)} unknown field(s)")
+        raise invalid(f"{name}: {len(unknown)} unknown field(s)")
     result = {}
     if value.get("repo") is not None:
-        result["repo"] = target_repo(value["repo"], "target.repo")
+        result["repo"] = target_repo(value["repo"], f"{name}.repo")
     if value.get("device") is not None:
-        result["device"] = device_name(value["device"], "target.device")
+        result["device"] = device_name(value["device"], f"{name}.device")
     if value.get("branch") is not None:
-        result["branch"] = branch_name(value["branch"], "target.branch")
+        result["branch"] = branch_name(value["branch"], f"{name}.branch")
     if value.get("folder") is not None:
-        result["folder"] = folder_name(value["folder"], "target.folder")
+        result["folder"] = folder_name(value["folder"], f"{name}.folder")
     if value.get("path") is not None:
         if "device" not in result:
-            raise invalid("target.path: needs target.device, because paths differ by device")
-        result["path"] = target_path(value["path"], "target.path")
+            raise invalid(f"{name}.path: needs {name}.device, because paths differ by device")
+        result["path"] = target_path(value["path"], f"{name}.path")
     if value.get("audience") is not None:
         if value["audience"] not in AUDIENCES:
-            raise invalid("target.audience: must be " + " or ".join(AUDIENCES))
+            raise invalid(f"{name}.audience: must be " + " or ".join(AUDIENCES))
         result["audience"] = value["audience"]
     return result
 
 
-def not_before(value: object) -> str | None:
+def scope(value: object) -> dict:
+    """The environments for which a request is hidden: a target of places only."""
+
+    if set(obj(value, "scope")) - {"repo", "device", "branch", "folder"}:
+        raise invalid("scope: may only have repo, device, branch and folder")
+    result = target(value, "scope")
+    if not result:
+        raise invalid("scope: needs at least one of repo, device, branch and folder")
+    return result
+
+
+def moment(value: object, name: str) -> str | None:
     """A time as the text of ``store.timestamp``, because the two are compared as text.
 
     The past is accepted: a resend can arrive after the time it names.
@@ -166,13 +177,13 @@ def not_before(value: object) -> str | None:
     if value is None:
         return None
     try:
-        moment = datetime.fromisoformat(value)
-        if moment.tzinfo is None:
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None:
             raise ValueError
-        moment = moment.astimezone(UTC)
+        parsed = parsed.astimezone(UTC)
     except (TypeError, ValueError, OverflowError):
-        raise invalid("not_before: must be an ISO 8601 time with a UTC offset") from None
-    return moment.isoformat(timespec="microseconds").replace("+00:00", "Z")
+        raise invalid(f"{name}: must be an ISO 8601 time with a UTC offset") from None
+    return parsed.isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
 def _session_path(value: object, name: str) -> str | None:

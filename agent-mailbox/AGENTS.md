@@ -2,7 +2,7 @@
 
 ## 状態遷移
 
-正本は `lambda/states.py` の `ACTIONS` と `check`。変えるときは `tests/test_mailbox.py` の `ALLOWED` も直す。
+正本は `lambda/states.py` の `ACTIONS` と `check`（状態を変えない `snooze` は `lambda/mailbox.py` の `snooze`）。変えるときは `tests/test_mailbox.py` の `ALLOWED` も直す。
 
 | 操作      | 元の状態           | 次の状態                                       | できる人                    |
 | --------- | ------------------ | ---------------------------------------------- | --------------------------- |
@@ -12,6 +12,7 @@
 | `decline` | `open`・`claimed`  | `declined`                                     | どの端末・UI でも           |
 | `cancel`  | `open`・`claimed`  | `cancelled`                                    | どの端末・UI でも           |
 | `reopen`  | `done`・`declined` | `claimed`（着手者は同じ）。着手者なしは `open` | どの端末・UI でも           |
+| `snooze`  | `open`・`claimed`  | 変わらない                                     | 端末。UI は `claimed` だけ  |
 
 - 宛先は通知（`inbox`・受信フック）の範囲だけを決め、操作の権限には使わない。`check` が見るのは状態遷移だけ。二重の着手を断る `already_claimed` は状態の検査として残す。
 - 着手者を記録するリポジトリは、依頼の宛先のリポジトリがセッションにあればそれ、無ければ着手したセッションの `origin`。
@@ -41,6 +42,19 @@
 - 最後のメッセージの `target`・`not_before` を編集したら、通知を条件なしで作り直す（未読に戻る。`released` は除く）。`author` と `exclude_branch` は元のものを使う。最後でないメッセージの宛先の編集は記録の訂正だけ。
 - 通知が指すメッセージを消したら通知も消し、前のメッセージに戻さない。UI の未読の判定は詳細の `notice_message_id` を正本にする。
 - トランザクションの外で 1 件だけ書き換えるときは、`store._change_item` を通す。トランザクションとぶつかると DynamoDB が拒否するので、再試行が要る。
+
+### 通知を隠す（`dismiss`・`snooze`）
+
+記録は依頼の本体の `hidden` に持つ。判定の正本は `lambda/states.py` の「hiding」の節、また知らせる条件の表は `tests/test_hiding.py` の `test_what_is_told_again`。
+
+- 記録は、隠したものの印（`open` は `opened_at`、`claimed` は `claim_id`、`reply` は通知のメッセージの ID）を持ち、今の印と同じ間だけ隠す。印が変われば自然に解けるので、解くために記録を消さない。
+- 印が変わらないまま知らせ直す操作（着手者のいる依頼の `reopen`、最後のメッセージの宛先・時刻の編集）は、同じ書き込みで `states.forget` を呼ぶ。こういう操作を足したら、ここも呼ぶ。
+- 未着手に戻す操作と、宛先か時刻の編集は `opened_at` を変える。無い依頼は、作成時の回とみなす。
+- 記録するのは、その範囲に今出ているものだけ（`states.shown_in`）。時刻前のものと人間宛は記録しない。
+- 見た後に付いた返信を隠さないよう、`version` と `message_count` の両方を照合する。返信は `version` を上げない（UI の編集を競合させないため）。
+- `dismiss` は `version` と `updated_at` を変えない。`snooze` は変える。
+- 範囲の照合は宛先と同じ `matches`。ただし、フォルダを送らない古いクライアントには、`folder` のある範囲を効かせない（`states.covers`）。`matches` のままだと、黙って届かなくなる。
+- 期限を過ぎた記録は隠さないが、`snoozed_until` の印のために残す。件数の上限に達したときだけ捨てる。
 
 ## イシュー
 

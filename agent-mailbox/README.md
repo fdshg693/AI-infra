@@ -138,12 +138,14 @@ CLI は `User-Agent: agent-mailbox/<X.Y.Z>` で版を申告する。最低版よ
 | `POST /inbox`                                                        | `scope`（任意。`session` か `all`）。応答は `scope`・`open`・`claimed`・`replies` と、それぞれの `_total` |
 | `GET /requests?status=&repo=&device=&branch=&folder=&limit=&cursor=` | —                                                                                                         |
 | `POST /requests`                                                     | `id`・`title`・`body`・`target`・`not_before`・`issue_id`（`target` 以降は任意）                          |
-| `GET /requests/{id}`                                                 | —（`request`・`messages`・`notice_message_id`）                                                           |
+| `GET /requests/{id}`                                                 | —（`request`・`messages`・`notice_message_id`・`hidden`）                                                 |
 | `POST /requests/{id}/claim`                                          | `claim_id`                                                                                                |
 | `POST /requests/{id}/messages`                                       | `message_id`・`body`（必須）・`target`・`not_before`（任意）                                              |
 | `POST /requests/{id}/{done,decline}`                                 | `message_id`・`body`（必須）・`target`（任意）                                                            |
 | `POST /requests/{id}/release`                                        | `message_id`・`body`・`target`・`not_before`（`message_id` 以外は任意）                                   |
 | `POST /requests/{id}/{cancel,reopen}`                                | `message_id`・`body`（任意）                                                                              |
+| `POST /requests/{id}/dismiss`                                        | `scope`・`version`・`message_count`（必須）・`until`（任意）。取り消しは `undo: true` と `scope`（任意）  |
+| `POST /requests/{id}/snooze`                                         | `message_id`・`until`・`version`・`message_count`（必須）・`body`（任意）                                 |
 | `POST /requests/{id}/read`                                           | `message_ids`（表示したもの）・`force`（任意）                                                            |
 | `POST /requests/{id}/issue`                                          | `issue_id`（必須。`null` で外す）                                                                         |
 | `GET /issues?status=&limit=&cursor=`                                 | —                                                                                                         |
@@ -154,6 +156,14 @@ CLI は `User-Agent: agent-mailbox/<X.Y.Z>` で版を申告する。最低版よ
 - どの操作も、どの端末からでもできる。宛先は知らせる範囲を決めるだけで、断るのは状態が合わないときだけ。`claim` は `open`、`release` は `claimed`、`done`・`decline`・`cancel` は `open` か `claimed`、`reopen` は `done` か `declined` の依頼にできる。
 - `inbox` の `scope` を省くと `session` で、宛先がそのセッションに合うものだけを返す。`all` は、人間宛を除く全環境の分を返す。どちらも、受信可能時刻の前のものは出さない。
 - `read` は、そのセッションに宛てた通知だけを既読にする。`force: true` を付けると、ほかの環境に宛てた AI 宛の通知も既読にする。人間宛の通知は、端末からは既読にできない。応答は、既読にした件数の `read`。
+- `dismiss` は、`scope`（`{repo, device, branch, folder}` の 1 つ以上）に合う環境で、今出ている未着手・着手中・未読の返信を隠す。`until` を付けると、その時刻まで。依頼の状態・`version`・ほかの環境の通知は変わらない。閉じた依頼の完了報告も隠せる。
+- `snooze` は、着手中なら着手者の環境、未着手なら呼び出した環境から `until` まで隠し、種別 `snoozed` のメッセージ（`until` 付き）を残す。誰にも知らせず、着手者と宛先は変わらない。`version` は上がる。
+- 隠すのは今出ているものだけ。その環境宛の新しいメッセージ、未着手に戻った依頼、宛先か時刻が変わった依頼、別の着手と再開は、また知らせる。隠した未着手の依頼は、新しい返信が来ても隠れたまま。
+- `version` と `message_count` は、見た依頼の値を送る。その後に変わっていたら `version_conflict` で断る（返信では `version` が上がらないので、両方要る）。
+- `dismiss`・`snooze` の応答は `request`・`scope`・`hidden`・`reply`。`reply` は一緒に隠した未読の返信（無ければ `null`）。取り消しの応答は、`reply` の代わりに、消した件数の `removed`。取り消しで `scope` を省くと、`snooze` と同じ環境になる。
+- `hidden` は、効いている記録の一覧（`scope`・`hides`・`until`・`at`・`by`）。`hides` は隠しているもので、`open`・`claimed`・`reply`。`inbox` の `scope: "all"` は、隠さずに、各項目に `hidden` を付けて返す。
+- `inbox` の `session` は、`until` が過ぎてまた出たものに `snoozed_until` を付ける（ほかは `null`）。返信では、`request` と並ぶ位置に付く。
+- フォルダを送らない古いクライアントには、`scope` に `folder` のある記録は効かない。
 - 依頼の `issue_id` は、属するイシュー（無ければ `null`）。別のイシューに属する依頼を入れると、移る。削除の途中のイシューを指すことがあり、そのイシューを読むと 404 になる。
 - `notice_message_id` は、未読の通知が付いたメッセージ（無ければ `null`）。
 - `target` は `{repo, device, branch, folder, path, audience}` で、どれも任意。付けた条件をすべて満たす環境に知らせる。`audience` は `human`（Web UI にだけ知らせる）か `ai`。`{}` は「どの環境でも」になるので、省くときは `target` ごと送らない。
@@ -187,17 +197,17 @@ CLI は `User-Agent: agent-mailbox/<X.Y.Z>` で版を申告する。最低版よ
 
 本文は `{"error": {"code", "message"}}`。流量制限（429）など API Gateway が返すものは形が違う。
 
-| ステータス | `code`                                                                                                                                                                                                 |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 400・413   | `invalid`・`unknown_device`（宛先の端末が無い）・`too_large`                                                                                                                                           |
-| 401        | `unauthorized`                                                                                                                                                                                         |
-| 403        | `device_mismatch`（トークンと端末名が違う）                                                                                                                                                            |
-| 404・405   | `not_found`・`method_not_allowed`                                                                                                                                                                      |
-| 409        | `already_claimed`（`claimer`・`maybe_self` 付き）・`invalid_state`・`version_conflict`（最新の `request` か `issue` 付き）・`claim_ended`・`id_conflict`・`thread_full`・`issue_full`・`device_exists` |
-| 426        | `cli_outdated`（CLI が最低版より古い。`message` に更新方法）                                                                                                                                           |
-| 500・503   | `internal`・`busy`。同じ ID で送り直してよい                                                                                                                                                           |
+| ステータス | `code`                                                                                                                                                                                                                                                                     |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400・413   | `invalid`・`unknown_device`（宛先の端末が無い）・`too_large`                                                                                                                                                                                                               |
+| 401        | `unauthorized`                                                                                                                                                                                                                                                             |
+| 403        | `device_mismatch`（トークンと端末名が違う）                                                                                                                                                                                                                                |
+| 404・405   | `not_found`・`method_not_allowed`                                                                                                                                                                                                                                          |
+| 409        | `already_claimed`（`claimer`・`maybe_self` 付き）・`invalid_state`・`version_conflict`（最新の `request` か `issue` 付き）・`claim_ended`・`id_conflict`・`thread_full`・`issue_full`・`device_exists`・`nothing_to_hide`（その範囲に今出ているものが無い）・`hidden_full` |
+| 426        | `cli_outdated`（CLI が最低版より古い。`message` に更新方法）                                                                                                                                                                                                               |
+| 500・503   | `internal`・`busy`。同じ ID で送り直してよい                                                                                                                                                                                                                               |
 
-件名は 200 文字、本文は 1 件 20 KB、返信は 1 依頼 200 件、依頼は 1 イシュー 200 件まで。
+件名は 200 文字、本文は 1 件 20 KB、返信は 1 依頼 200 件、依頼は 1 イシュー 200 件、通知を隠す範囲は 1 依頼 50 件まで。
 
 ## 削除
 
