@@ -1,10 +1,10 @@
 ---
 type: Plan
-status: implementing-in-progress
+status: implementing-done
 steps: # 上から実行順
   storage-contract: done # 基盤が渡すものを README に書き、送る側の手順を agent-logs へ案内する
   retire-scripts: done # 送信・取り込み・検索・定期実行のスクリプトをまとめて消す
-  wrap-up: todo
+  wrap-up: done
 ---
 
 # agent-log-archive を保管先だけにする 実装プラン
@@ -63,9 +63,11 @@ steps: # 上から実行順
 
 ## 報告事項
 
-- [ ] `registry/device-setup.yaml` の `agent-log-archive` は、まだ旧スクリプトの `.env` と `temp/state.json` を見る。README の手順どおり切り替えた端末でも不足と出る。直すのは親プランの registry のステップ
-- [ ] `just plan` は未実行。Mac に Terraform の状態が無い。`.tf` は変えていないので差分は出ないはずだが、基盤を作った端末で確かめる
-- [ ] `workflow/plans/automation-run-history` の `99-wrap-up.md`・`01-run-history.md` は、もう無い `agent-log-archive-upload` のジョブの確認を待っている。`plans/cline-cursor-transition/03-decide-and-split.md` は、消した `upload.py` を読む対象にしている
-- [ ] 端末の `agent-log-archive/temp/`（Mac は `search.sqlite3` が約 5 GB）を消すかは、ユーザーが決める。`temp/state.json` は、親プランの registry のステップが終わるまで `registry/device-setup.yaml` の検査が読む
+- [x] `registry/device-setup.yaml` の検査と `fix` が旧スクリプトを指す → アンブレラの `plans/agent-logs-remote-rollout.md` の registry へ移した
+- [x] `just plan` は Mac では実行できず未実行 → 同じ親プランの報告事項へ移した
+- [x] `workflow/plans/automation-run-history` が旧ジョブの確認を待っている → `agent-logs-push` の回で確認でき、同プランに書いた。`plans/cline-cursor-transition/03-decide-and-split.md` の `upload.py` は、ログを足さないと決まっていて読まれないので、変えない
+- [x] 端末の `agent-log-archive/temp/` → Mac はユーザーの了承を得て、`state.json` 以外を消した。`state.json` は registry の後に消してよい（親プランに書いた）
 
 ## 完了記録
+
+2026-12-28 に完了。旧スクリプト（送信・取り込み・検索・定期実行）を消し、`agent-log-archive` は保管先と接続情報を渡すだけにした。Azure のリソースと保管済みのデータは変えていない。
