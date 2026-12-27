@@ -11,8 +11,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import upload
-
 _PLAN = re.compile(r"Plan: (\d+) to add, (\d+) to change, (\d+) to destroy\.")
 
 
@@ -43,6 +41,40 @@ def _output(tf_dir: Path, name: str) -> str:
     return result.stdout.strip()
 
 
+def merge_env_file(path: Path, updates: dict[str, str]) -> list[str]:
+    """Write keys that are missing or empty. Leave a non-empty value untouched."""
+    example = path.with_name(".env.example")
+    if path.is_file():
+        text = path.read_text(encoding="utf-8")
+    elif example.is_file():
+        text = example.read_text(encoding="utf-8")
+    else:
+        text = ""
+    lines = text.splitlines()
+    seen: dict[str, tuple[int, str]] = {}
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, _, value = stripped.partition("=")
+        key = key.strip()
+        if key:
+            seen[key] = (index, value.strip().strip("'\""))
+    written: list[str] = []
+    for key, value in updates.items():
+        if key in seen and seen[key][1]:
+            continue
+        new_line = f"{key}={value}"
+        if key in seen:
+            lines[seen[key][0]] = new_line
+        else:
+            lines.append(new_line)
+        written.append(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    return written
+
+
 def write_env(root: Path) -> int:
     tf_dir = root / "terraform"
     try:
@@ -51,7 +83,7 @@ def write_env(root: Path) -> int:
     except RuntimeError:
         print("error: terraform output failed", file=sys.stderr)
         return 1
-    written = upload.merge_env_file(
+    written = merge_env_file(
         root / ".env",
         {
             "AZURE_STORAGE_CONNECTION_STRING": connection,
