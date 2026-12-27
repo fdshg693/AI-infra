@@ -3,7 +3,7 @@ type: Plan
 status: implementing-in-progress
 steps: # 上から実行順
   adopt: done # skill-tools-telemetry に入れて差分を合わせ、infra の pre-commit と CI につなぐ
-  notify: paused # GitHub Actions の結果を見て、新しい版の通知を足す（部品が公開の main に入ってから）
+  notify: paused # 新しい版の通知を足す（部品が公開の main に入ってから）
   wrap-up: todo
 ---
 
@@ -70,10 +70,10 @@ steps: # 上から実行順
 
 ## 中断メモ
 
-- **済んだこと**: `adopt`（`5ed8aec`）と 1.0.1 への更新（`0a7b70f`）。手元の `just check` と pre-commit は通る
-- **残り**: GitHub Actions の結果の確認、`terraform-checks-update.yml` の追加
-- **次にやること**: push の後に `terraform-checks` ワークフローの結果を見る
-- **再開条件**: ユーザーの指示で push した後。通知は、templates の部品が公開の `main` に入った後
+- **済んだこと**: `adopt`（`5ed8aec`）、1.0.1 への更新（`0a7b70f`）、GitHub Actions での確認（`mac` は成功、整形を崩した使い捨てのブランチは失敗）
+- **残り**: `terraform-checks-update.yml` の追加
+- **次にやること**: 部品の `guides/adopt.md` の例を写し、手動で動かす
+- **再開条件**: templates の部品が公開の `main` に入った後
 
 ## 報告事項
 
