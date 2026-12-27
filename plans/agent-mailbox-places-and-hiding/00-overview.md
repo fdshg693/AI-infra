@@ -5,7 +5,7 @@ steps: # 上から実行順
   01-folder-targets: done
   02-hide-notices: done
   03-match-places: done
-  04-web-ui: todo
+  04-web-ui: done
   05-deploy: todo
   06-recommend-cli: todo
   99-wrap-up: todo

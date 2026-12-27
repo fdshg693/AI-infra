@@ -11,9 +11,11 @@ import {
 } from '../dom.js';
 import {
   actionsFor,
+  answerTarget,
   canDelete,
   deleteMessageText,
   editableFields,
+  hidesText,
   KIND_LABELS,
   messageToRead,
   omittedTargetText,
@@ -21,6 +23,7 @@ import {
   REPLY,
   STATUS_LABELS,
   targetText,
+  timeFromInput,
 } from '../logic.js';
 import { issueField, requestFields, targetFields, timeField } from './form.js';
 
@@ -28,17 +31,20 @@ export function detailView({ api, root, alive, go, report, route, changed }) {
   const { id } = route;
   const head = h('section', { class: 'card' }, h('p', { class: 'muted' }, '読み込み中…'));
   const issueCard = h('section', { class: 'card', hidden: true });
+  const hiding = hidingCard({ snooze, undo, fail: (place, error) => fail(place, error) });
   const thread = h('ol', { class: 'thread' });
   const buttons = h('div', { class: 'buttons' });
   const message = h('div');
   const text = h('textarea', { name: 'message', rows: 5 });
   const addressing = addressingFields(() => api.devices().then((result) => result.devices));
   const ids = idPerContent();
+  const snoozeIds = idPerContent();
   const readIds = new Set(); // この画面で既読にしたメッセージ
   const cards = new Map(); // メッセージの ID ごとの {element, notice}
   const editingMessages = new Set();
   let request = null;
   let messages = [];
+  let answer = null; // 質問への返信の宛先。下の説明に出したものを、そのまま送る
   let issue = null; // 属するイシュー。{id, title, missing}
   let editing = false;
   let editingIssue = false;
@@ -52,7 +58,14 @@ export function detailView({ api, root, alive, go, report, route, changed }) {
     message,
     buttons,
   );
-  root.replaceChildren(h('p', {}, h('a', { href: '#/' }, '← 一覧')), head, issueCard, thread, composer);
+  root.replaceChildren(
+    h('p', {}, h('a', { href: '#/' }, '← 一覧')),
+    head,
+    issueCard,
+    hiding.element,
+    thread,
+    composer,
+  );
 
   const fail = (place, error) => {
     if (alive() && !report(error)) place.replaceChildren(errorText(error));
@@ -68,7 +81,9 @@ export function detailView({ api, root, alive, go, report, route, changed }) {
       if (!editing) renderHead();
       renderThread();
       renderButtons();
-      addressing.explain(omittedTargetText(request));
+      hiding.show(detail.hidden, request.status === 'claimed');
+      answer = answerTarget(request, messages);
+      addressing.explain(omittedTargetText(request, answer));
       composer.hidden = false;
       loadIssue();
       await markRead(detail.notice_message_id);
@@ -225,6 +240,7 @@ export function detailView({ api, root, alive, go, report, route, changed }) {
         time(item.created_at),
         item.target && h('span', {}, `宛先: ${targetText(item.target)}`),
         item.not_before && h('span', {}, '受信可能: ', time(item.not_before)),
+        item.until && h('span', {}, '期限: ', time(item.until)),
         item.edited_at && h('span', {}, '編集済み: ', time(item.edited_at)),
       ),
       item.body && bodyText(item.body),
@@ -376,7 +392,7 @@ export function detailView({ api, root, alive, go, report, route, changed }) {
     }
     const extra = addressing.read();
     const problem =
-      (!extra && '受信可能時刻を最後まで入力するか、空にしてください。') ||
+      (!extra && addressing.problem()) ||
       (extra.target && !action.takesTarget && `「${action.label}」では宛先を指定できません。`) ||
       (extra.not_before &&
         !action.takesTime &&
@@ -387,11 +403,12 @@ export function detailView({ api, root, alive, go, report, route, changed }) {
       return;
     }
     if (action.confirm && !confirm(action.confirm)) return;
+    const addressed = action === REPLY && answer ? { target: answer, ...extra } : extra;
     whileDisabled(composer, async () => {
       await api.write(id, action.name, {
-        message_id: ids.of([action.name, body, extra]),
+        message_id: ids.of([action.name, body, addressed]),
         body,
-        ...extra,
+        ...addressed,
       });
       ids.sent();
       changed();
@@ -403,6 +420,31 @@ export function detailView({ api, root, alive, go, report, route, changed }) {
       // 状態が変わっていたら、今できる操作を出し直す。エラーの表示は残る
       if (error.status === 409 && alive()) load();
     });
+  }
+
+  /** 見ていた内容の番号を送る。その後に付いた返信を、知らせないまま隠さないため。 */
+  async function snooze(content) {
+    const { version, message_count } = request;
+    try {
+      await api.snooze(id, {
+        message_id: snoozeIds.of(content),
+        ...content,
+        version,
+        message_count,
+      });
+    } catch (error) {
+      if (error.status === 409 && alive()) load();
+      throw error;
+    }
+    snoozeIds.sent();
+    changed();
+    if (alive()) await load();
+  }
+
+  async function undo(scope) {
+    await api.undoDismiss(id, scope);
+    changed();
+    if (alive()) await load();
   }
 
   function remove() {
@@ -490,10 +532,13 @@ function addressingFields(devices) {
     inputs.replaceChildren(fields.target.element, fields.time.element);
   }
 
-  /** 指定したものだけを返す。空の宛先は「どこでも」になるので送らない。時刻が書きかけなら null。 */
+  const invalid = () =>
+    [...inputs.querySelectorAll('input, select')].find((input) => !input.validity.valid);
+
+  /** 指定したものだけを返す。空の宛先は「どこでも」になるので送らない。入力が足りなければ null。 */
   function read() {
     if (!fields) return {};
-    if ([...inputs.querySelectorAll('input')].some((input) => !input.validity.valid)) return null;
+    if (invalid()) return null;
     const target = fields.target.read();
     const notBefore = fields.time.read();
     return {
@@ -513,6 +558,11 @@ function addressingFields(devices) {
   return {
     elements: [hint, details],
     read,
+    /** `read` が null のときの理由。 */
+    problem: () =>
+      invalid().validity.customError
+        ? invalid().validationMessage
+        : '受信可能時刻を最後まで入力するか、空にしてください。',
     explain: (text) => {
       hint.textContent = text;
     },
@@ -526,6 +576,83 @@ function addressingFields(devices) {
       inputs.replaceChildren();
       details.open = false;
       summarize();
+    },
+  };
+}
+
+/** 通知を止めている環境の一覧と、着手中の依頼の後回し。取り直しで、後回しの入力は消さない。 */
+function hidingCard({ snooze, undo, fail }) {
+  const list = h('ul', { class: 'hiding' });
+  const undoNotice = h('div');
+  const until = h('input', {
+    name: 'until',
+    type: 'datetime-local',
+    max: '9999-12-31T23:59',
+    required: true,
+  });
+  const note = h('textarea', { name: 'note', rows: 2 });
+  const notice = h('div');
+  const form = h(
+    'form',
+    { onsubmit: submit },
+    field('期限', until, 'この時刻まで、着手した環境に知らせません。着手者と宛先は変わりません。'),
+    field('メモ（任意）', note),
+    notice,
+    h('div', { class: 'buttons' }, h('button', { class: 'primary' }, '後回しにする')),
+  );
+  const details = h('details', {}, h('summary', {}, 'この依頼を後回しにする'), form);
+  const element = h('section', { class: 'card', hidden: true }, list, undoNotice, details);
+
+  function submit(event) {
+    event.preventDefault();
+    notice.replaceChildren();
+    const content = { until: timeFromInput(until.value), body: note.value.trim() };
+    if (new Date(content.until) <= new Date()) {
+      notice.replaceChildren(errorText(new Error('期限には、これからの時刻を入れてください。')));
+      return;
+    }
+    whileDisabled(form, async () => {
+      await snooze(content);
+      form.reset();
+      details.open = false;
+    }).catch((error) => fail(notice, error));
+  }
+
+  function row({ scope, hides, until: end, by }) {
+    const button = h('button', { type: 'button' }, 'また知らせる');
+    const item = h(
+      'li',
+      {},
+      h(
+        'div',
+        {},
+        h('strong', {}, targetText(scope)),
+        h(
+          'p',
+          { class: 'meta' },
+          h('span', {}, `止めているもの: ${hidesText(hides)}`),
+          h('span', {}, '期限: ', end ? time(end) : 'なし'),
+          h('span', {}, `操作: ${partyText(by)}`),
+        ),
+      ),
+      button,
+    );
+    button.addEventListener('click', () => {
+      undoNotice.replaceChildren();
+      whileDisabled(item, () => undo(scope)).catch((error) => fail(undoNotice, error));
+    });
+    return item;
+  }
+
+  return {
+    element,
+    show(records, canSnooze) {
+      list.replaceChildren(
+        ...(records.length ? [h('li', {}, h('h2', {}, 'この環境では通知を止めています'))] : []),
+        ...records.map(row),
+      );
+      details.hidden = !canSnooze;
+      element.hidden = !records.length && !canSnooze;
     },
   };
 }

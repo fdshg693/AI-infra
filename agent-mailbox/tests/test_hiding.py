@@ -460,3 +460,46 @@ def test_snooze_does_not_change_who_is_answered(api, clock):
     assert mac.reply_kinds() == ["done"]
     ui_act(api, request_id, "reopen")
     assert told(wsl) == ["claimed", "replies"]
+
+
+# --- the web UI -------------------------------------------------------------------------
+
+
+def test_ui_undoes_but_does_not_dismiss(api):
+    mac, wsl = api.device("mac"), api.device("wsl")
+    request_id = mac.send()
+    path = f"/requests/{request_id}/dismiss"
+    fields = seen(mac, request_id) | {"scope": WSL}
+    for body in (fields, fields | {"undo": False}, {"undo": True}, {"undo": True, "scope": {}}):
+        assert error(api.ui("POST", path, body)) == (400, "invalid")
+    ok(dismiss(wsl, request_id))
+    for removed in (1, 0):
+        assert ok(api.ui("POST", path, {"undo": True, "scope": WSL}))["removed"] == removed
+    assert told(wsl) == ["open"]
+
+
+def test_ui_snoozes_only_what_is_claimed(api, clock):
+    mac, wsl = api.device("mac"), api.device("wsl")
+    request_id = mac.send()
+
+    def put_off():
+        body = seen(mac, request_id) | {"message_id": new_id(), "until": clock.later(HOUR)}
+        return api.ui("POST", f"/requests/{request_id}/snooze", body)
+
+    assert error(put_off()) == (409, "invalid_state")
+    wsl.act(request_id, "claim")
+    assert ok(put_off())["scope"] == WSL
+    assert (told(wsl), last_message(api, request_id)["author"]) == ([], {"kind": "web"})
+
+
+def test_ui_answer_reaches_the_claimer_only_when_addressed(api):
+    """Why ``answerTarget`` of web/js/logic.js names the claimer."""
+
+    mac, wsl = api.device("mac"), api.device("wsl")
+    request_id = mac.send()
+    wsl.act(request_id, "claim")
+    wsl.act(request_id, "messages", "which?", target={"audience": "human"})
+    ui_act(api, request_id, "messages")
+    assert (mac.reply_kinds(), wsl.reply_kinds()) == (["reply"], [])
+    ui_act(api, request_id, "messages", target=WSL | {"audience": "ai"})
+    assert (mac.reply_kinds(), wsl.reply_kinds()) == ([], ["reply"])

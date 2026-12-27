@@ -3,10 +3,12 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   actionsFor,
+  answerTarget,
   canDelete,
   deleteMessageText,
   editableFields,
   groupAttention,
+  hidesText,
   linkify,
   listHash,
   messageToRead,
@@ -43,7 +45,7 @@ test('ハッシュと画面', () => {
   assert.deepEqual(parseRoute('#/new'), { view: 'create' });
   assert.deepEqual(parseRoute('#/devices'), { view: 'devices' });
   assert.deepEqual(parseRoute(''), { view: 'list', filter: {} });
-  const filter = { status: 'open,claimed', repo: 'owner/name' };
+  const filter = { status: 'open,claimed', repo: 'owner/name', branch: 'a/b', folder: '作業' };
   assert.deepEqual(parseRoute(listHash({ ...filter, device: ' ' })), { view: 'list', filter });
   assert.equal(listHash({}), '#/');
 });
@@ -90,7 +92,14 @@ test('宛先と相手の表示', () => {
   });
   assert.equal(targetText({ audience: 'human' }), '人間');
   assert.equal(targetText({ audience: 'ai', device: 'a' }), 'AI · a');
-  const empty = { audience: '', repo: '', device: '', branch: '' };
+  assert.equal(targetText({ device: 'a', folder: 'w' }), 'a · フォルダ w');
+  assert.equal(targetText({ device: 'a', path: '/w/a' }), 'a · /w/a');
+  const party = { kind: 'device', device: 'a', repo: 'github.com/owner/name', branch: 'main' };
+  assert.equal(partyText({ ...party, folder: 'Name' }), 'a · owner/name · main');
+  assert.equal(partyText({ ...party, folder: 'w' }), 'a · owner/name · main · フォルダ w');
+  assert.equal(partyText({ ...party, repo: null, branch: null, folder: 'w' }), 'a · フォルダ w');
+  assert.equal(hidesText(['open', 'reply', 'x']), '未着手の依頼・未読の返信・x');
+  const empty = { audience: '', repo: '', device: '', branch: '', folder: '', path: ' ' };
   assert.deepEqual(targetFrom(empty), {});
   assert.deepEqual(targetFrom({ ...empty, audience: 'human' }), { audience: 'human' });
 });
@@ -145,7 +154,7 @@ test('種類ごとの、編集できる項目', () => {
   for (const kind of ['done', 'declined']) {
     assert.deepEqual(editableFields(kind), { target: true, time: false });
   }
-  for (const kind of ['claimed', 'cancelled', 'reopened']) {
+  for (const kind of ['claimed', 'cancelled', 'reopened', 'snoozed', '知らない種別']) {
     assert.deepEqual(editableFields(kind), none);
   }
 });
@@ -158,6 +167,7 @@ test('現在の着手のメッセージだけは消せない', () => {
   assert.deepEqual(deletable(null), [0, 1, 2, 3]);
   assert.doesNotMatch(deleteMessageText('reply'), /状態/);
   assert.match(deleteMessageText('done'), /依頼の状態は戻りません/);
+  assert.match(deleteMessageText('snoozed'), /通知は止まったまま/);
 });
 
 test('宛先を省いたときの届け先の説明', () => {
@@ -177,11 +187,70 @@ test('宛先を省いたときの届け先の説明', () => {
     text({ sender: device, target: { ...own, audience: 'human' } }),
     /知らせません/,
   );
+  assert.doesNotMatch(
+    text({ sender: { ...device, folder: 'w' }, target: { ...own, folder: 'x' } }),
+    /知らせません/,
+  );
+  // リポジトリが不明
+  assert.match(text({ sender: { ...device, repo: null, folder: 'w' } }), /「AI · a · フォルダ w」/);
   // 依頼元が Web UI
   const target = { audience: 'human' };
   assert.match(text({ sender: web, target }), /返信は「人間」に届き、完了と却下は誰にも知らせません/);
   assert.match(text({ sender: web, claimer: other, status: 'claimed' }), /完了・却下は「AI · b · /);
   assert.doesNotMatch(text({ sender: web, claimer: other, status: 'done' }), /完了|解放/);
+});
+
+test('着手者の質問に答えると、質問した環境に届く', () => {
+  const repo = 'github.com/owner/name';
+  const sender = { kind: 'device', device: 'a', repo, branch: 'main', folder: 'name' };
+  const claimer = { ...sender, device: 'b' };
+  const human = { audience: 'human' };
+  const web = { kind: 'web' };
+  const say = (author, kind, target = null) => ({ author, kind, target });
+  const claim = say(claimer, 'claimed');
+  const question = say(claimer, 'reply', human);
+  const request = { status: 'claimed', sender, claimer, target: {} };
+  const to = (messages, changes) => answerTarget({ ...request, ...changes }, messages);
+  const asker = { audience: 'ai', device: 'b', repo };
+
+  assert.deepEqual(to([claim, question]), asker);
+  // 後回し・人間の返信・依頼元の返信が間に入っても変わらない
+  const between = [
+    say(claimer, 'snoozed'),
+    say(web, 'reply', asker),
+    say(sender, 'reply', { device: 'b' }),
+  ];
+  assert.deepEqual(to([claim, question, ...between]), asker);
+  // 質問の後に、着手者が次を書いた
+  assert.equal(to([claim, question, say(claimer, 'reply', { device: 'a' })]), null);
+  assert.equal(to([claim, question, say(claimer, 'done', human)]), null);
+  // 質問していない、着手の前の質問、着手者がいない
+  assert.equal(to([claim]), null);
+  assert.equal(to([question, claim]), null);
+  assert.equal(to([claim, say(sender, 'reply', human)]), null);
+  assert.equal(to([claim, question], { status: 'open', claimer: null }), null);
+  assert.equal(to([claim, question], { status: 'done' }), null);
+
+  // サブモジュールの名前で着手した。書いた環境はアンブレラの名前で記録される
+  const submodule = { ...claimer, repo: 'github.com/owner/sub' };
+  assert.deepEqual(to([claim, question], { claimer: submodule }), {
+    ...asker,
+    repo: submodule.repo,
+  });
+  // リポジトリが不明なら、フォルダ名で見分けて届ける
+  const bare = (folder) => ({ ...claimer, repo: null, branch: null, folder });
+  const messages = [
+    say(bare('w'), 'claimed'),
+    say(bare('w'), 'reply', human),
+    say(bare('x'), 'reply', { device: 'b' }),
+  ];
+  const place = { audience: 'ai', device: 'b', folder: 'w' };
+  assert.deepEqual(to(messages, { claimer: bare('w') }), place);
+
+  const text = omittedTargetText(request, asker);
+  assert.match(text, /返信は質問した「AI · b · .*」に、完了・却下は「AI · a · .*」に届きます。解放は/);
+  // 依頼元が Web UI なら、省いたときの届け先と同じ
+  assert.match(omittedTargetText({ ...request, sender: web }, asker), /返信・完了・却下は「AI · b · /);
 });
 
 test('HTML として差し込む処理と、外部の読み込みが無い', () => {

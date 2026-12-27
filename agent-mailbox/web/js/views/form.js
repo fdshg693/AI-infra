@@ -6,26 +6,27 @@ import { AUDIENCE_LABELS, targetFrom, timeFromInput, timeToInput } from '../logi
 /** `devices` は端末の一覧を返す Promise。届く前でも、届かなくても入力できる。 */
 export function targetFields(target, devices, legend) {
   // 欄の無い条件も、編集で落とさずに送り直す
-  const { audience: _a, repo: _r, device: _d, branch: _b, ...others } = target;
+  const { audience: _a, repo: _r, device: _d, branch: _b, folder: _f, path: _p, ...others } = target;
   const audience = h(
     'select',
     { name: 'audience' },
     h('option', { value: '' }, '指定しない'),
     Object.entries(AUDIENCE_LABELS).map(([value, label]) => h('option', { value }, label)),
   );
-  const repo = h('input', {
-    name: 'repo',
-    placeholder: 'owner/name',
-    autocapitalize: 'none',
-    spellcheck: 'false',
-  });
-  const branch = h('input', { name: 'branch', autocapitalize: 'none', spellcheck: 'false' });
+  const text = (name, placeholder) =>
+    h('input', { name, placeholder, autocapitalize: 'none', spellcheck: 'false' });
+  const repo = text('repo', 'owner/name');
+  const branch = text('branch');
+  const folder = text('folder');
+  const path = text('path');
   const device = h('select', { name: 'device' }, h('option', { value: '' }, '指定しない'));
   const addDevice = (name) => device.append(h('option', { value: name }, name));
 
   audience.value = target.audience ?? '';
   repo.value = target.repo ?? '';
   branch.value = target.branch ?? '';
+  folder.value = target.folder ?? '';
+  path.value = target.path ?? '';
   if (target.device) {
     addDevice(target.device);
     device.value = target.device;
@@ -41,16 +42,23 @@ export function targetFields(target, devices, legend) {
     },
   );
 
+  const checkPath = () =>
+    device.setCustomValidity(
+      path.value.trim() && !device.value ? 'パスを指定するときは、端末も選んでください。' : '',
+    );
+
   return {
     element: h(
       'fieldset',
-      {},
+      { oninput: checkPath },
       h('legend', {}, legend),
       field('種別', audience, '人間を選ぶと、AI には知らせず、この画面にだけ表示します。'),
       field('リポジトリ', repo),
       field('端末', device),
       hint,
       field('ブランチ', branch),
+      field('フォルダ名', folder, '作業フォルダか、git のルートの名前。'),
+      field('パス', path, '絶対パス。そのフォルダか、その下で作業する AI に知らせます。端末も要ります。'),
     ),
     read: () => ({
       ...others,
@@ -59,6 +67,8 @@ export function targetFields(target, devices, legend) {
         repo: repo.value,
         device: device.value,
         branch: branch.value,
+        folder: folder.value,
+        path: path.value,
       }),
     }),
   };

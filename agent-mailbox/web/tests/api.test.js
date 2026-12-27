@@ -68,6 +68,20 @@ test('編集・削除・付け替えは自動で送り直さない', async () =>
   assert.equal(sent[0].body, '{"issue_id":null}');
 });
 
+test('後回しと、通知の停止の取り消しは送り直す', async () => {
+  const scope = { device: 'a' };
+  for (const [call, path, body] of [
+    [(api) => api.undoDismiss('r', scope), 'dismiss', { undo: true, scope }],
+    [(api) => api.snooze('r', { message_id: 'm' }), 'snooze', { message_id: 'm' }],
+  ]) {
+    const { api, sent } = fakeApi(new TypeError(), {});
+    await call(api);
+    assert.equal(sent.length, 2);
+    assert.equal(sent[1].url, `/api/ui/requests/r/${path}`);
+    assert.deepEqual(JSON.parse(sent[1].body), body);
+  }
+});
+
 test('イシューの削除は、残りが無くなるまで続ける', async () => {
   const { api, sent } = fakeApi({ body: { remaining: 3 } }, { body: { remaining: 0 } });
   await api.removeIssue('i');

@@ -138,6 +138,15 @@ def _dismiss(call: Call) -> dict:
     )
 
 
+def _undo_dismiss(call: Call) -> dict:
+    """For the web UI: it is no environment that could be told or not, so it names one."""
+
+    if call.body.get("undo") is not True:
+        raise invalid("undo: must be true")
+    scope = validate.scope(call.body.get("scope"))
+    return mailbox.undo_dismiss(call.actor, call.arguments[0], scope)
+
+
 def _snooze(call: Call) -> dict:
     until = validate.moment(call.body.get("until"), "until")
     if until is None:
@@ -304,6 +313,8 @@ ROUTES: list[tuple[str, str, str, Callable[[Call], dict], bool]] = [
         _write,
         False,
     ),
+    ("ui", "POST", f"/requests/{_ID}/dismiss", _undo_dismiss, False),
+    ("ui", "POST", f"/requests/{_ID}/snooze", _snooze, False),
     ("ui", "POST", f"/requests/{_ID}/read", _read, False),
     ("ui", "POST", f"/requests/{_ID}/issue", _set_issue, False),
     ("ui", "GET", "/issues", _list_issues, False),
