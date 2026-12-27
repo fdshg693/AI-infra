@@ -8,3 +8,6 @@ links:
   - path: _umbrella/maintenance-docs
     target: maintenance/docs
     why: repository conventions (repo-layout.md decides what belongs in infra/)
+  - path: _umbrella/plans
+    target: plans
+    why: the plan rules and linter (plans/ here holds only this repository's plans)
