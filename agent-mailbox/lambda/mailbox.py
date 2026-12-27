@@ -13,12 +13,14 @@ import states
 import store
 from errors import ApiError, busy, invalid
 from states import Actor
+from validate import Session
 
 PREVIEW_CHARS = 500
 RETENTION_SECONDS = 90 * 86_400
 MAX_REPLIES = 200  # keeps a whole thread below the 6 MB response limit of Lambda
 MAX_ATTEMPTS = 6
 MAX_INBOX = 50
+MAX_MATCHES = 50
 MAX_HIDDEN = 50  # records of one request
 INBOX_SCOPES = ("session", "all")
 INBOX_ALL = "all"
@@ -285,11 +287,9 @@ def inbox(actor: Actor, scope: str = "session") -> dict:
     everything = scope == INBOX_ALL
 
     def is_waiting(request: dict) -> bool:
-        if request["status"] != states.OPEN:
-            return False
-        if everything:
-            return not states.for_human(request["target"])
-        return states.matches(request["target"], device, session)
+        return states.is_waiting(request, now) and (
+            everything or states.matches(request["target"], device, session)
+        )
 
     def is_mine(request: dict) -> bool:
         return request["status"] == states.CLAIMED and (
@@ -374,6 +374,64 @@ def inbox(actor: Actor, scope: str = "session") -> dict:
         result[name] = items[:MAX_INBOX]
         result[f"{name}_total"] = len(items)
     return result
+
+
+def match(actor: Actor, places: list[Session], cursor: str | None) -> dict:
+    """The open requests for these places of the device, oldest first. Changes nothing.
+
+    Each has the ``places`` it fits, by their index. That is empty when the target names the
+    device but none of them. It is judged as in ``inbox``, except that what is hidden
+    anywhere on the device stays, with those records as ``hidden``.
+    """
+
+    device, now = actor.device, store.timestamp()
+
+    def position(request: dict) -> str:
+        return f"{request['created_at']}#{request['id']}"  # a change does not move it
+
+    def fits(request: dict) -> list[dict]:
+        target = request["target"]
+        return [
+            {"index": index, "repo": _repo_role(target, place)}
+            for index, place in enumerate(places)
+            if states.matches(target, device, place)
+        ]
+
+    def wanted(request: dict) -> bool:
+        return (
+            states.is_waiting(request, now)
+            and position(request) > (cursor or "")
+            and (request["target"].get("device") == device or bool(fits(request)))
+        )
+
+    candidates = [item["id"] for item in filter(wanted, store.by_status(states.OPEN))]
+    # Judged again for the same reasons as in ``inbox``.
+    found = sorted(filter(wanted, store.get_requests(candidates).values()), key=position)
+    page = found[:MAX_MATCHES]
+    return {
+        "requests": [
+            _view(request)
+            | {
+                "places": fits(request),
+                "reminder": states.is_reminder(request),
+                "hidden": [
+                    record
+                    for record in _hidden_view(request, None, now)
+                    if states.on_device(record, device)
+                ],
+            }
+            for request in page
+        ],
+        "next_cursor": position(page[-1]) if len(found) > len(page) else None,
+    }
+
+
+def _repo_role(target: dict, place: Session) -> str | None:
+    """What the wanted repository is at a place that matches; None when any would do."""
+
+    if target.get("repo") is None:
+        return None
+    return "origin" if target["repo"] == place.origin else "submodule"
 
 
 def _notice_view(notice: dict) -> dict:

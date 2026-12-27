@@ -30,6 +30,7 @@ from states import Actor
 MAX_REQUEST_BYTES = 256 * 1024  # escaped JSON text can be several times its content
 MAX_LIST = 100
 MAX_READ_IDS = 500
+MAX_PLACES = 30
 
 logger = logging.getLogger()
 
@@ -51,10 +52,14 @@ def _page(query: dict, known: tuple[str, ...]) -> tuple[list[str], int, str | No
     limit = query.get("limit", "50")
     if not re.fullmatch(r"[0-9]{1,3}", limit) or not 1 <= int(limit) <= MAX_LIST:
         raise invalid(f"limit: must be 1-{MAX_LIST}")
-    cursor = query.get("cursor") or None
-    if cursor and len(cursor) > 100:
-        raise invalid("cursor: not a cursor of this API")
+    cursor = _cursor(query.get("cursor"))
     return list(dict.fromkeys(statuses)) or list(known), int(limit), cursor
+
+
+def _cursor(value: object) -> str | None:
+    if value is not None and (not isinstance(value, str) or len(value) > 100):
+        raise invalid("cursor: not a cursor of this API")
+    return value or None
 
 
 def _list(call: Call) -> dict:
@@ -153,6 +158,17 @@ def _inbox(call: Call) -> dict:
     if scope not in mailbox.INBOX_SCOPES:
         raise invalid("scope: must be one of " + ", ".join(mailbox.INBOX_SCOPES))
     return mailbox.inbox(call.actor, scope)
+
+
+def _match(call: Call) -> dict:
+    places = call.body.get("places")
+    if not isinstance(places, list) or len(places) > MAX_PLACES:
+        raise invalid(f"places: must be an array of at most {MAX_PLACES}")
+    return mailbox.match(
+        call.actor,
+        [validate.place(item, f"places[{index}]") for index, item in enumerate(places)],
+        _cursor(call.body.get("cursor")),
+    )
 
 
 def _read(call: Call) -> dict:
@@ -254,6 +270,7 @@ _NAME = r"([a-z0-9-]+)"
 # (area, method, path, operation, needs the session). The area decides the authentication.
 ROUTES: list[tuple[str, str, str, Callable[[Call], dict], bool]] = [
     ("device", "POST", "/inbox", _inbox, True),
+    ("device", "POST", "/match", _match, False),
     ("device", "GET", "/requests", _list, False),
     ("device", "POST", "/requests", _create, True),
     ("device", "GET", f"/requests/{_ID}", _detail, False),

@@ -207,7 +207,7 @@ export function messageToRead(messages, noticeId, now = new Date()) {
   return item?.target?.audience === 'human' && !isFuture(item.not_before, now) ? item : null;
 }
 
-/** 依頼元の端末が自分に宛てた依頼か。lambda/states.py の _is_reminder と同じ。 */
+/** 依頼元の端末が自分に宛てた依頼か。lambda/states.py の is_reminder と同じ。 */
 function isReminder({ sender, target }) {
   return (
     sender.kind === 'device' &&

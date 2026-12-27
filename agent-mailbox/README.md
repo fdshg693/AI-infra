@@ -136,6 +136,7 @@ CLI は `User-Agent: agent-mailbox/<X.Y.Z>` で版を申告する。最低版よ
 | 経路                                                                 | 本文（`session` 以外）                                                                                    |
 | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `POST /inbox`                                                        | `scope`（任意。`session` か `all`）。応答は `scope`・`open`・`claimed`・`replies` と、それぞれの `_total` |
+| `POST /match`                                                        | `places`（`session` と同じ形の配列。30 件まで）・`cursor`（任意）。`session` は要らない                   |
 | `GET /requests?status=&repo=&device=&branch=&folder=&limit=&cursor=` | —                                                                                                         |
 | `POST /requests`                                                     | `id`・`title`・`body`・`target`・`not_before`・`issue_id`（`target` 以降は任意）                          |
 | `GET /requests/{id}`                                                 | —（`request`・`messages`・`notice_message_id`・`hidden`）                                                 |
@@ -155,6 +156,11 @@ CLI は `User-Agent: agent-mailbox/<X.Y.Z>` で版を申告する。最低版よ
 
 - どの操作も、どの端末からでもできる。宛先は知らせる範囲を決めるだけで、断るのは状態が合わないときだけ。`claim` は `open`、`release` は `claimed`、`done`・`decline`・`cancel` は `open` か `claimed`、`reopen` は `done` か `declined` の依頼にできる。
 - `inbox` の `scope` を省くと `session` で、宛先がそのセッションに合うものだけを返す。`all` は、人間宛を除く全環境の分を返す。どちらも、受信可能時刻の前のものは出さない。
+- `match` は、1 台の端末の複数の場所（`places`）について、未着手の依頼がどこに合うかを返す。判定は `inbox` と同じで、着手も既読もしない。各場所の `cwd` は必須（絶対パス）。
+- `match` の応答は `requests` と `next_cursor`。依頼は作成の古い順に 50 件までで、続きは `cursor` に `next_cursor` を渡して取る。各依頼に次の 3 つが付く。
+  - `places`: 合う場所の `index`（送った配列の番号）と `repo`。`repo` は、宛先のリポジトリがその場所の `origin` か `submodule` か（宛先にリポジトリが無ければ `null`）。どの場所にも合わない依頼は、宛先がこの端末を名指ししているときだけ、空の配列で返す。
+  - `reminder`: 端末が自分に宛てた依頼か。
+  - `hidden`: 未着手の表示を隠している有効な記録のうち、`scope` にこの端末か、端末の指定が無いもの。場所が違っても付く。依頼は除かないので、扱うかどうかは呼び出し側が決める。
 - `read` は、そのセッションに宛てた通知だけを既読にする。`force: true` を付けると、ほかの環境に宛てた AI 宛の通知も既読にする。人間宛の通知は、端末からは既読にできない。応答は、既読にした件数の `read`。
 - `dismiss` は、`scope`（`{repo, device, branch, folder}` の 1 つ以上）に合う環境で、今出ている未着手・着手中・未読の返信を隠す。`until` を付けると、その時刻まで。依頼の状態・`version`・ほかの環境の通知は変わらない。閉じた依頼の完了報告も隠せる。
 - `snooze` は、着手中なら着手者の環境、未着手なら呼び出した環境から `until` まで隠し、種別 `snoozed` のメッセージ（`until` 付き）を残す。誰にも知らせず、着手者と宛先は変わらない。`version` は上がる。

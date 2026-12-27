@@ -191,28 +191,37 @@ def _session_path(value: object, name: str) -> str | None:
     return folders.normalize(text(value, name, required=False, max_chars=MAX_PATH_CHARS))
 
 
-def session(value: object) -> Session:
-    value = obj(value, "session")
+def session(value: object, name: str = "session") -> Session:
+    value = obj(value, name)
     origin = value.get("origin")
     submodules = value.get("submodules", [])
     if not isinstance(submodules, list) or len(submodules) > MAX_SUBMODULES:
-        raise invalid(f"session.submodules: must be an array of at most {MAX_SUBMODULES}")
+        raise invalid(f"{name}.submodules: must be an array of at most {MAX_SUBMODULES}")
     # An unusable URL (a local path) only means that the repository is unknown.
     names = [
-        repos.normalize(text(url, "session repository", max_chars=MAX_REPO_CHARS)) if url else None
+        repos.normalize(text(url, f"{name} repository", max_chars=MAX_REPO_CHARS)) if url else None
         for url in (origin, *submodules)
     ]
     agent = value.get("agent")
     if agent is not None and (not isinstance(agent, str) or not _AGENT.fullmatch(agent)):
-        raise invalid("session.agent: must be 1-32 characters of a-z, 0-9, _ and -")
-    branch = text(value.get("branch"), "session.branch", required=False, max_chars=MAX_BRANCH_CHARS)
+        raise invalid(f"{name}.agent: must be 1-32 characters of a-z, 0-9, _ and -")
+    branch = text(value.get("branch"), f"{name}.branch", required=False, max_chars=MAX_BRANCH_CHARS)
     knows_folder = "cwd" in value
     return Session(
         origin=names[0],
         repos=frozenset(name for name in names if name),
         branch=branch or None,
         agent=agent,
-        cwd=_session_path(value["cwd"], "session.cwd") if knows_folder else None,
-        root=_session_path(value.get("root"), "session.root") if knows_folder else None,
+        cwd=_session_path(value["cwd"], f"{name}.cwd") if knows_folder else None,
+        root=_session_path(value.get("root"), f"{name}.root") if knows_folder else None,
         knows_folder=knows_folder,
     )
+
+
+def place(value: object, name: str) -> Session:
+    """A session that says where it is, or every folder condition would seem to hold."""
+
+    result = session(value, name)
+    if result.cwd is None:
+        raise invalid(f"{name}.cwd: must be an absolute path")
+    return result

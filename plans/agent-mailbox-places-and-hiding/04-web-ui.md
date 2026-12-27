@@ -11,7 +11,7 @@ type: Plan Step
 
 ## 読むべきファイル・実行推奨Grep
 
-- 優先: `agent-mailbox/web/js/logic.js` — `omittedTargetText`・`targetText`・`targetFrom`・`partyText`・`KIND_LABELS`・`editableFields`・`isReminder`（Step 1 で変えた `_is_reminder` に合わせて直す）
+- 優先: `agent-mailbox/web/js/logic.js` — `omittedTargetText`・`targetText`・`targetFrom`・`partyText`・`KIND_LABELS`・`editableFields`・`isReminder`（Step 1 で変えた `is_reminder` に合わせて直す）
 - 優先: `agent-mailbox/web/js/views/detail.js` — `write`・`addressingFields`、`views/form.js` の `targetFields`
 - `agent-mailbox/lambda/states.py` の `default_target`、`AGENTS.md` の「Web UI」
 

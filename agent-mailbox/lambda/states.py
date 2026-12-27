@@ -148,6 +148,14 @@ def is_held(request: dict, now: str) -> bool:
     return request["status"] == OPEN and (request.get("not_before") or "") > now
 
 
+def is_waiting(request: dict, now: str) -> bool:
+    """May an AI be told about it as open? ``matches`` decides which one."""
+
+    return (
+        request["status"] == OPEN and not for_human(request["target"]) and not is_held(request, now)
+    )
+
+
 def after(
     request: dict,
     action: str,
@@ -217,7 +225,7 @@ def _is_sender(request: dict, action: str, actor: Actor) -> bool:
     return by_folder == (True, False)
 
 
-def _is_reminder(request: dict) -> bool:
+def is_reminder(request: dict) -> bool:
     """Did a device address the request to itself?"""
 
     sender, target = request["sender"], request["target"]
@@ -247,7 +255,7 @@ def default_target(request: dict, action: str, actor: Actor) -> tuple[dict | Non
         to = claimer or (request["target"] if action == REPLY else None)
     elif action == "cancel":
         to = claimer or sender
-    elif action != REPLY and _is_reminder(request):
+    elif action != REPLY and is_reminder(request):
         to = None  # nobody needs a report of their own reminder
     else:
         to = sender
@@ -355,6 +363,12 @@ def covers(record: dict, device: str, session: Session) -> bool:
 
     scope = record["scope"]
     return matches(scope, device, session) and (session.knows_folder or "folder" not in scope)
+
+
+def on_device(record: dict, device: str) -> bool:
+    """May the record be about this device, in whatever folder?"""
+
+    return record["scope"].get("device") in (None, device)
 
 
 def forget(request: dict, name: str, mark: str) -> list[dict]:

@@ -10,7 +10,7 @@ type: Plan Step
 
 ## 読むべきファイル・実行推奨Grep
 
-- 優先: `agent-mailbox/lambda/mailbox.py` の `inbox`、`states.py` の `matches`・`is_told`・`_is_reminder`
+- 優先: `agent-mailbox/lambda/mailbox.py` の `inbox`、`states.py` の `matches`・`is_told`・`is_reminder`
 - 優先: `agent-mailbox/lambda/handler.py` — `ROUTES`・`MAX_REQUEST_BYTES`
 - `agent-mailbox/tests/test_auth.py` — 全経路が未認証で 401 になるテスト
 
@@ -18,9 +18,12 @@ type: Plan Step
 
 ### 変更
 
-- `agent-mailbox/lambda/mailbox.py`・`handler.py`・`validate.py`
-- `agent-mailbox/tests/test_mailbox.py`
+- `agent-mailbox/lambda/mailbox.py`・`states.py`・`handler.py`・`validate.py`
 - `agent-mailbox/README.md`・`AGENTS.md`
+
+### 新規
+
+- `agent-mailbox/tests/test_match.py`
 
 ## 決定事項・注意点／落とし穴
 
@@ -39,9 +42,15 @@ type: Plan Step
 
 ## 作業単位
 
-- [ ] 判定の共有と `match` の経路
-- [ ] 文書
+- [x] 判定の共有と `match` の経路
+- [x] 文書
 
 ## 進め方
 
 - **実行主体**: メインエージェント。
+
+## 計画との差分
+
+- `places` の `cwd` は必須にした。無いと古いクライアントの扱いになり、フォルダの条件が無視されて、違う場所で起動する。
+- 隠した記録は、有無だけでなく中身（`hidden`）を返す。CLI が見送る理由と期限を出せるようにするため。
+- テストは `test_match.py` に分けた。
