@@ -15,8 +15,8 @@ steps: # 上から実行順
 
 着手の条件（ステップごと）:
 
-- **storage-contract**: agent-compat の `plans/agent-logs-remote` の Step 4 で、実際のコンテナへの `push` が成功していること。
-- **retire-scripts**: 今 `just daily` を定期実行している全端末で、`agent-logs push` がスケジューラーから 1 回以上成功していること。加えて、同じプランの Step 5 が終わり、検索の索引をどうするかが決まっていること。
+- **storage-contract**: 満たした。実際のコンテナへの `agent-logs push` は、2026-12-28 に Mac で成功した。
+- **retire-scripts**: 今 `just daily` を定期実行している全端末で、`agent-logs push` がスケジューラーから 1 回以上成功していること。Mac は 2026-12-28 に切り替えた。検索の索引は作らないと決まった（下の「agent-logs 側の結果」）。
 
 ## 読むべきファイル・実行推奨Grep
 
@@ -45,6 +45,13 @@ steps: # 上から実行順
 - 端末の `temp/`（`search.sqlite3` は約 5 GB）は git の外にあり、スクリプトを消しても残る。消すのはユーザーが決める。
 - `tf_apply.py` は `.env` に接続文字列を書き続ける。`.env` と `registry/local-configs.yaml` の項目は残す。
 - `temp/state.json` は `registry/device-setup.yaml` の検査が読んでいる。親プランの registry のステップと続けて行う。
+
+### agent-logs 側の結果（2026-12-28、Mac）
+
+- 索引は作らない。写し 7,377 セッション（10,167 オブジェクト、556 MB）を走査する `search` は 15〜19 秒、手元のログも合わせた `--from all` は約 45 秒で、決めておいた上限の 60 秒に収まった。
+- `just search` には、切り替えた端末の新しいセッションが入らない（`ingest.py` は `v2/` を無視する）。代わりは `agent-logs pull` の後の `agent-logs search --from all`。README の案内もこれに替える。
+- 旧形式のオブジェクト（`{ツール}/{セッション ID}/{sha256}.jsonl.gz`。端末の情報が無い）は残っていて、`agent-logs` から読める。**旧形式にしか残っていないセッションが 4,155 件あり、消すと失われる。** `v2` と重なる分も含め、消すかどうかはユーザーが決める。このプランでは消さない。
+- 全端末が同じ接続文字列を使うので、どの端末からも、ほかの端末の分を読み、消せる。端末ごとに権限を分けるなら、この基盤の仕事になる。今は分けない。README の「渡すもの」に、この性質を書く。
 
 ## ルール更新ポイント
 
