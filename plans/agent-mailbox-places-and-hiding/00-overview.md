@@ -6,7 +6,7 @@ steps: # 上から実行順
   02-hide-notices: done
   03-match-places: done
   04-web-ui: done
-  05-deploy: todo
+  05-deploy: done
   06-recommend-cli: todo
   99-wrap-up: todo
 ---
