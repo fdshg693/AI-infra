@@ -190,7 +190,8 @@ def check_gitignore(folders, lookup=ignored_by):
             if shared and not by.startswith("!"):
                 continue
             undone = f", after `{by}` of {source}" if shared else ""
-            yield f".gitignore: add the line `{pattern}`{undone} ({path} could be tracked)"
+            keep = ". Add `!*.example` below it to keep .env.example" if pattern == ".env.*" else ""
+            yield f".gitignore: add the line `{pattern}`{undone} ({path} could be tracked){keep}"
             break
 
 
@@ -273,6 +274,15 @@ def loaded_folders(folder):
     return {folder} | {resolve(folder, module["Dir"]) for module in modules}
 
 
+def lock_advice(output):
+    """Terraform does not say how to fix a lock made on another OS only."""
+    if re.search(
+        r"checksums\s+(previously\s+)?recorded\s+in\s+the\s+dependency\s+lock\s+file", output
+    ):
+        return f"\nIf {TERRAFORM_LOCK} was made on another OS, run `just kit-lock` and commit it"
+    return ""
+
+
 def check_validity(files, folders):
     loaded, failed = set(), False
     for folder in folders:
@@ -283,7 +293,8 @@ def check_validity(files, folders):
         ):
             code, output = terraform(*args, folder=folder)
             if code:
-                yield f"{folder or '.'}: `terraform {args[0]}` failed\n{output}"
+                advice = lock_advice(output)
+                yield f"{folder or '.'}: `terraform {args[0]}` failed\n{output}{advice}"
                 failed = True
                 break
         else:
