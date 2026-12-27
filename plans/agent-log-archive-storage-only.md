@@ -1,9 +1,9 @@
 ---
 type: Plan
-status: ready
+status: implementing-in-progress
 steps: # 上から実行順
-  storage-contract: todo # 基盤が渡すものを README に書き、送る側の手順を agent-logs へ案内する
-  retire-scripts: todo # 送信・取り込み・検索・定期実行のスクリプトをまとめて消す
+  storage-contract: done # 基盤が渡すものを README に書き、送る側の手順を agent-logs へ案内する
+  retire-scripts: paused # 送信・取り込み・検索・定期実行のスクリプトをまとめて消す
   wrap-up: todo
 ---
 
@@ -16,7 +16,7 @@ steps: # 上から実行順
 着手の条件（ステップごと）:
 
 - **storage-contract**: 満たした。実際のコンテナへの `agent-logs push` は、2026-12-28 に Mac で成功した。
-- **retire-scripts**: 今 `just daily` を定期実行している全端末で、`agent-logs push` がスケジューラーから 1 回以上成功していること。Mac は 2026-12-28 に切り替えた。検索の索引は作らないと決まった（下の「agent-logs 側の結果」）。
+- **retire-scripts**: 今 `just daily` を定期実行している全端末で、`agent-logs push` がスケジューラーから 1 回以上成功していること。Mac は 2026-12-28 に切り替えた。ほかの端末は未達（下の「中断メモ」）。検索の索引は作らないと決まった（下の「agent-logs 側の結果」）。
 
 ## 読むべきファイル・実行推奨Grep
 
@@ -41,7 +41,7 @@ steps: # 上から実行順
 - `ingest.py`・`search.py` は `upload.py` を import している。送信だけを先に消すと取り込みと検索が壊れるので、1 つのステップでまとめて消す。
 - `tf_apply.py` は `upload.py` の `merge_env_file` などを使っている。消す前に `tf_apply.py` 側へ移す。
 - `just list`（キーとサイズの一覧）は、基盤の確認用に残すかをこのとき決める。残すなら Azure CLI で足りるかを先に見る。
-- `terraform apply` はしない。`.tf` を変えないので、`just plan` で差分が無いことだけを確かめる。
+- `terraform apply` はしない。`.tf` を変えないので、`just plan` で差分が無いことだけを確かめる。Mac には `terraform.tfstate`・`terraform.tfvars` が無く実行できないので、基盤を作った端末で行う（2026-12-28 に確認）。
 - 端末の `temp/`（`search.sqlite3` は約 5 GB）は git の外にあり、スクリプトを消しても残る。消すのはユーザーが決める。
 - `tf_apply.py` は `.env` に接続文字列を書き続ける。`.env` と `registry/local-configs.yaml` の項目は残す。
 - `temp/state.json` は `registry/device-setup.yaml` の検査が読んでいる。親プランの registry のステップと続けて行う。
@@ -61,6 +61,15 @@ steps: # 上から実行順
 
 - **実行主体**: メインエージェント。ステップごとに条件を満たすまで `paused` にする。
 
+## 中断メモ
+
+- **済んだこと**: storage-contract。README を「渡すもの」と `agent-logs` での端末の設定に書き換え、旧スクリプトの説明は切り替え前の端末用として末尾に残した。`AGENTS.md` のルールも足した
+- **残り**: retire-scripts と wrap-up
+- **次にやること**: `tf_apply.py` へ `merge_env_file` を移し、旧スクリプトと、README の「旧スクリプト」の節・「旧:」のレシピを消す
+- **再開条件**: Mac 以外の端末で、スケジューラーからの `agent-logs push` が成功する。2026-12-28 の保管先には、`v2/` は `mac` の分しか無い。Mac の状態ファイルに無い旧形式のオブジェクトは 2026-12-23 まで増えていて、別の端末が旧スクリプトで送っていたと見られる
+
 ## 報告事項
+
+- [ ] `registry/device-setup.yaml` の `agent-log-archive` は、まだ旧スクリプトの `.env` と `temp/state.json` を見る。README の手順どおり切り替えた端末でも不足と出る。直すのは親プランの registry のステップ
 
 ## 完了記録

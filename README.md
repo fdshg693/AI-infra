@@ -8,7 +8,7 @@
 
 - [ai-logs](ai-logs/README.md) — Claude Code・Codex CLI の OpenTelemetry ログ（利用イベント）を集める基盤（AWS の Lambda・S3）
 - [azure-speech](azure-speech/README.md) — `azspeech` CLI が使う Azure AI Speech リソース（音声合成・音声認識）の Terraform と、作成・キー設定・削除のレシピ
-- [agent-log-archive](agent-log-archive/README.md) — ローカル AI ログ（会話の全文）の正規化 NDJSON を、非公開の Azure Blob（Hot）へ定期アップロードする
+- [agent-log-archive](agent-log-archive/README.md) — 会話ログ（全文）の保管先になる、非公開の Azure Blob（Hot）を作り、接続情報を渡す。送受信と検索は `agent-logs` CLI（agent-compat）が行う
 - [skill-tools-telemetry](skill-tools-telemetry/README.md) — `skill-tools` CLI のインストール履歴とフィードバックを受ける収集 API（AWS の Lambda・DynamoDB）の Terraform と Lambda
 - [agent-mailbox](agent-mailbox/README.md) — 端末・worktree・リポジトリをまたいで AI と人間が作業依頼をやり取りする API と Web UI（AWS の CloudFront・HTTP API・Lambda・DynamoDB・Cognito）
 

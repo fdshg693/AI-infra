@@ -9,6 +9,7 @@
 - `.env`・`terraform.tfvars`・`terraform.tfstate` などのローカル設定と状態は基盤ごとのディレクトリに置く（gitignore 済み）。コミットしない。
 
 - 各基盤の README に「端末側の設定」節を置き、端末ごとに要る設定と手順を書く（要らないなら、そう書く）。基盤を作る手順（全体で 1 回）と分け、ほかの端末に Terraform の状態を持ち込ませない。変えたら、アンブレラの `registry/device-setup.yaml` も直す。
+- CLI に保管先を渡す基盤（agent-log-archive など）は、保管先と接続情報を渡すところまでを受け持つ。オブジェクトの名前や中身の形式など、使う CLI の都合は CLI 側の文書に書き、ここに持たない。
 
 ## Terraform の共通の検査
 
