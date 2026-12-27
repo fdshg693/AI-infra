@@ -10,6 +10,14 @@
 
 - 各基盤の README に「端末側の設定」節を置き、端末ごとに要る設定と手順を書く（要らないなら、そう書く）。基盤を作る手順（全体で 1 回）と分け、ほかの端末に Terraform の状態を持ち込ませない。変えたら、アンブレラの `registry/device-setup.yaml` も直す。
 
+## Terraform の共通の検査
+
+`skill-tools-telemetry/` には、templates リポジトリの部品 `terraform-checks` を入れてある。pre-commit（そのフォルダに変更があるコミットだけ）と GitHub Actions でも同じ検査が動く。
+
+- 変えたら、終わる前にそのフォルダで `just check` を通す（AWS の認証は要らない）。規約と直し方は [`.kit/rules.md`](skill-tools-telemetry/.kit/rules.md)。
+- `.kit/` と `skill-tools.templates.lock` を直接直さない。検査を直すときは templates の `core/terraform-checks/` を直し、`skill-tools templates update terraform-checks` で取り込む。このフォルダだけの検査は `justfile` の `check-local` に足す。
+- ルートの `lefthook.yml` と `.github/workflows/terraform-checks.yml` から検査の呼び出しを外さない。
+
 ## AWS の共通規約
 
 aws-study と同じ AWS アカウントを使う。AWS のリソースを作る・変えるときは、private リポジトリ [aws-conventions](https://github.com/fdshg693/aws-conventions) の、`.aws-conventions.toml` の `version` に書いた版に従う（手元の clone で `git show v<版>:README.md` のように読む。アンブレラの `temp/aws-conventions/` のリンクで見えるのは、記録した版ではなく最新の中身）。このリポジトリは公開なので、規約の文書をコピーして置かない。

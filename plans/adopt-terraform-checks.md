@@ -1,8 +1,8 @@
 ---
 type: Plan
-status: planning-breakdown
+status: implementing-started
 steps: # 上から実行順
-  adopt: todo # skill-tools-telemetry に入れて差分を合わせ、infra の pre-commit と CI につなぐ
+  adopt: in-progress # skill-tools-telemetry に入れて差分を合わせ、infra の pre-commit と CI につなぐ
   notify: todo # 新しい版の通知を足す（部品が公開の main に入ってから）
   wrap-up: todo
 ---
