@@ -1,9 +1,9 @@
 ---
 type: Plan
-status: implementing-started
+status: implementing-in-progress
 steps: # 上から実行順
-  adopt: in-progress # skill-tools-telemetry に入れて差分を合わせ、infra の pre-commit と CI につなぐ
-  notify: todo # 新しい版の通知を足す（部品が公開の main に入ってから）
+  adopt: done # skill-tools-telemetry に入れて差分を合わせ、infra の pre-commit と CI につなぐ
+  notify: paused # GitHub Actions の結果を見て、新しい版の通知を足す（部品が公開の main に入ってから）
   wrap-up: todo
 ---
 
@@ -63,6 +63,20 @@ steps: # 上から実行順
 - `apply`・`destroy` は行わない。
 - 分かったことは templates の `plans/repo-kits` の Step 5 にも書く。
 
+## 計画との差分
+
+- `terraform/` だけに効いていた `.gitignore` の行は、フォルダ全体に効く行に置き換えた。`infra/.gitignore` は変えていない。
+- 部品の 1.0.1（案内の改善）も取り込んだ。
+
+## 中断メモ
+
+- **済んだこと**: `adopt`（`5ed8aec`）と 1.0.1 への更新（`0a7b70f`）。手元の `just check` と pre-commit は通る
+- **残り**: GitHub Actions の結果の確認、`terraform-checks-update.yml` の追加
+- **次にやること**: push の後に `terraform-checks` ワークフローの結果を見る
+- **再開条件**: ユーザーの指示で push した後。通知は、templates の部品が公開の `main` に入った後
+
 ## 報告事項
+
+- Windows では動かしていない。動かないと、Windows の端末では `skill-tools-telemetry/` を含むコミットが止まる。
 
 ## 完了記録
