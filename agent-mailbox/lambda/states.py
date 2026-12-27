@@ -1,16 +1,19 @@
 """The rules of the mailbox, without storage: transitions, matching and who is told.
 
 A *party* is a plain dict: ``{"kind": "web"}`` or ``{"kind": "device", "device", "repo",
-"branch", "agent"}``. The sender and the claimer of a request are parties.
+"branch", "folder", "agent"}``. The sender and the claimer of a request are parties. Their
+``folder`` is a name, and missing or None (= unknown) when an old client wrote.
 
-A *target* says who is addressed: any of ``repo``, ``device``, ``branch`` and ``audience``
-(``human`` or ``ai``). The audience changes who is told, never who may act.
+A *target* says who is addressed: any of ``repo``, ``device``, ``branch``, ``folder`` (a name),
+``path`` and ``audience`` (``human`` or ``ai``). The audience changes who is told, never
+who may act.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+import folders
 from errors import ApiError
 from validate import Session
 
@@ -47,6 +50,7 @@ class Actor:
             "device": self.device,
             "repo": repo or self.session.origin,
             "branch": self.session.branch,
+            "folder": self.session.folder,
             "agent": self.session.agent,
         }
 
@@ -66,13 +70,42 @@ def matches(target: dict, device: str, session: Session) -> bool:
         and target.get("device") in (None, device)
         and (target.get("repo") is None or target["repo"] in session.repos)
         and target.get("branch") in (None, session.branch)
+        and _in_folder(target, session)
     )
 
 
-def for_session(repo: str | None, session: Session) -> bool:
-    """Is something kept for (this device, ``repo``) shown in this session?"""
+def _in_folder(target: dict, session: Session) -> bool:
+    """Do the ``folder`` and ``path`` of the target hold?
 
-    return repo is None or repo in session.repos
+    They do for an old client, which does not say where it is: being told too much is
+    better than missing a request without a word.
+    """
+
+    if not session.knows_folder:
+        return True
+    folder, path = target.get("folder"), target.get("path")
+    return (
+        folder is None
+        or folders.is_named(session.root, folder)
+        or folders.is_named(session.cwd, folder)
+    ) and (path is None or (session.cwd is not None and folders.contains(path, session.cwd)))
+
+
+def _same_folder(party: dict, session: Session) -> bool | None:
+    """Is the session at the folder of the party? None when either is unknown."""
+
+    if party.get("folder") is None or session.folder is None:
+        return None
+    place = session.root if folders.name(session.root) else session.cwd
+    return folders.is_named(place, party["folder"])
+
+
+def for_session(claimer: dict, session: Session) -> bool:
+    """Is a claim of this device shown in this session?"""
+
+    if claimer["repo"] is not None:
+        return claimer["repo"] in session.repos
+    return _in_folder({"folder": claimer.get("folder")}, session)
 
 
 def check(request: dict, action: str, actor: Actor) -> None:
@@ -94,7 +127,11 @@ def already_claimed(claimer: dict, actor: Actor) -> ApiError:
     maybe_self = claimer["device"] == me["device"] and (
         claimer["repo"] in actor.session.repos or claimer["repo"] == me["repo"]
     )
-    maybe_self = maybe_self and claimer["branch"] == me["branch"]
+    maybe_self = (
+        maybe_self
+        and claimer["branch"] == me["branch"]
+        and _same_folder(claimer, actor.session) is not False
+    )
     message = "already claimed by another session"
     if maybe_self:
         message += (
@@ -153,12 +190,13 @@ def _is_sender(request: dict, action: str, actor: Actor) -> bool:
         return True
     session = actor.session
     if claimer is None:
-        # Another worktree or repository of the sender's device may be the one addressed.
+        # Another worktree, clone or repository of the sender's device may be addressed.
         here = (sender["repo"], sender["branch"]) == (session.origin, session.branch)
+        here = here and _same_folder(sender, session) is not False
         return here or not matches(request["target"], actor.device, session)
     if not actor.wrote(claimer):
         return True
-    # One device holds both sides: tell them apart by repository, then by branch.
+    # One device holds both sides: tell them apart by repository, by branch, then by folder.
     if sender["repo"] != claimer["repo"]:
         tests = (
             lambda party: party["repo"] == session.origin,
@@ -169,7 +207,8 @@ def _is_sender(request: dict, action: str, actor: Actor) -> bool:
     for test in tests:
         if test(sender) != test(claimer):
             return test(sender)
-    return False
+    by_folder = _same_folder(sender, session), _same_folder(claimer, session)
+    return by_folder == (True, False)
 
 
 def _is_reminder(request: dict) -> bool:
@@ -182,6 +221,8 @@ def _is_reminder(request: dict) -> bool:
         and target.get("device") == sender["device"]
         and target.get("repo") == sender["repo"]
         and target.get("branch") in (None, sender["branch"])
+        and target.get("folder") in (None, sender.get("folder"))
+        # A ``path`` may be anywhere on the device: the sender's own path is not recorded.
     )
 
 
@@ -220,6 +261,8 @@ def default_target(request: dict, action: str, actor: Actor) -> tuple[dict | Non
     if to.get("kind") == "device":
         # Not the branch: the worktree may be gone by the time of the reply.
         place = {"device": to["device"], "repo": to["repo"], "audience": "ai"}
+        if to["repo"] is None:
+            place["folder"] = to.get("folder")
         return {name: value for name, value in place.items() if value is not None}, exclude
     return to, exclude
 
@@ -232,5 +275,7 @@ def is_told(notice: dict, device: str, session: Session) -> bool:
         notice.get("exclude_branch") == (session.branch or "")
         and author.get("device") == device
         and author.get("repo") == session.origin
+        # Another clone may have the same branch.
+        and _same_folder(author, session) is not False
     )
     return matches(notice["target"], device, session) and not wrote_it

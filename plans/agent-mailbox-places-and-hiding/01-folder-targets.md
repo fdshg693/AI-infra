@@ -25,8 +25,13 @@ type: Plan Step
 ### 変更
 
 - `agent-mailbox/lambda/validate.py`・`states.py`・`mailbox.py`・`handler.py`
-- `agent-mailbox/tests/test_mailbox.py`・`helpers.py`
+- `agent-mailbox/tests/helpers.py`
 - `agent-mailbox/README.md`・`AGENTS.md`
+
+### 新規
+
+- `agent-mailbox/lambda/folders.py` — パスの正規化と比較
+- `agent-mailbox/tests/test_folders.py`
 
 ## 決定事項・注意点／落とし穴
 
@@ -49,10 +54,15 @@ type: Plan Step
 
 ## 作業単位
 
-- [ ] 検査と照合（古いクライアントの扱いを含む）
-- [ ] `party` のフォルダ名と、省略時の宛先・自分の書いたものの判定
-- [ ] 一覧の絞り込みと文書
+- [x] 検査と照合（古いクライアントの扱いを含む）
+- [x] `party` のフォルダ名と、省略時の宛先・自分の書いたものの判定
+- [x] 一覧の絞り込みと文書
 
 ## 進め方
 
 - **実行主体**: メインエージェント。
+
+## 計画との差分
+
+- パスの正規化と比較は、`repos.py` と同じ形の新しいモジュール `folders.py` に分けた。
+- 絶対パスでない `path` も断る。どこにも合わないため。

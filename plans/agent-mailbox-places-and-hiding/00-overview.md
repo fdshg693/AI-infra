@@ -1,8 +1,8 @@
 ---
 type: Plan
-status: ready
+status: implementing-in-progress
 steps: # 上から実行順
-  01-folder-targets: todo
+  01-folder-targets: done
   02-hide-notices: todo
   03-match-places: todo
   04-web-ui: todo
@@ -48,6 +48,10 @@ steps: # 上から実行順
 - `agent-mailbox/web/js/logic.js`・`api.js`・`views/form.js`・`views/detail.js`・`views/list.js`
 - `agent-mailbox/tests/`・`web/tests/logic.test.js`
 - `agent-mailbox/README.md`・`AGENTS.md`
+
+### 新規
+
+- `agent-mailbox/lambda/folders.py`・`agent-mailbox/tests/test_folders.py`
 
 ## ルール更新ポイント
 

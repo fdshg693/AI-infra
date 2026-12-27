@@ -65,6 +65,8 @@ def _list(call: Call) -> dict:
         statuses,
         validate.target_repo(query["repo"], "repo") if query.get("repo") else None,
         validate.device_name(query["device"], "device") if query.get("device") else None,
+        validate.branch_name(query["branch"], "branch") if query.get("branch") else None,
+        validate.folder_name(query["folder"], "folder") if query.get("folder") else None,
         limit,
         cursor,
     )

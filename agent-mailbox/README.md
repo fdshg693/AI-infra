@@ -115,12 +115,14 @@ just device-revoke <端末名>    # 失効させる
     "origin": "https://github.com/fdshg693/AI.git",
     "submodules": ["https://github.com/fdshg693/AI-tools"],
     "branch": "main",
-    "agent": "claude"
+    "agent": "claude",
+    "cwd": "/Users/me/work/AI/tools",
+    "root": "/Users/me/work/AI"
   }
 }
 ```
 
-`origin` と `branch` は、無ければ `null`。URL の認証情報は送る前に除く。
+`origin` と `branch` は、無ければ `null`。URL の認証情報は送る前に除く。`cwd` は作業フォルダ、`root` は git のルート（git の外なら `null`）で、どちらも実パス。サーバーは照合に使うだけで、保存するのはフォルダ名（`root` の名前。無ければ `cwd` の名前）に限る。`cwd` の項目ごと送らないと、宛先のフォルダの条件は無視して知らせる。
 
 CLI は `User-Agent: agent-mailbox/<X.Y.Z>` で版を申告する。最低版より古いと、処理の前に 426 で断る。版を読み取れない呼び出し（受信フックなど）は断らない。
 
@@ -131,35 +133,36 @@ CLI は `User-Agent: agent-mailbox/<X.Y.Z>` で版を申告する。最低版よ
 | `X-Agent-Mailbox-Minimum-Cli`     | 最低版。これより古い CLI は断る                           |
 | `X-Agent-Mailbox-Recommended-Cli` | 推奨版。これより古くても処理する。更新を促すのは CLI の側 |
 
-| 経路                                                 | 本文（`session` 以外）                                                                                    |
-| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `POST /inbox`                                        | `scope`（任意。`session` か `all`）。応答は `scope`・`open`・`claimed`・`replies` と、それぞれの `_total` |
-| `GET /requests?status=&repo=&device=&limit=&cursor=` | —                                                                                                         |
-| `POST /requests`                                     | `id`・`title`・`body`・`target`・`not_before`・`issue_id`（`target` 以降は任意）                          |
-| `GET /requests/{id}`                                 | —（`request`・`messages`・`notice_message_id`）                                                           |
-| `POST /requests/{id}/claim`                          | `claim_id`                                                                                                |
-| `POST /requests/{id}/messages`                       | `message_id`・`body`（必須）・`target`・`not_before`（任意）                                              |
-| `POST /requests/{id}/{done,decline}`                 | `message_id`・`body`（必須）・`target`（任意）                                                            |
-| `POST /requests/{id}/release`                        | `message_id`・`body`・`target`・`not_before`（`message_id` 以外は任意）                                   |
-| `POST /requests/{id}/{cancel,reopen}`                | `message_id`・`body`（任意）                                                                              |
-| `POST /requests/{id}/read`                           | `message_ids`（表示したもの）・`force`（任意）                                                            |
-| `POST /requests/{id}/issue`                          | `issue_id`（必須。`null` で外す）                                                                         |
-| `GET /issues?status=&limit=&cursor=`                 | —                                                                                                         |
-| `POST /issues`                                       | `id`・`title`・`body`（任意）                                                                             |
-| `GET /issues/{id}`                                   | —（`issue` と、属する依頼の `requests`）                                                                  |
-| `PATCH /issues/{id}`                                 | `version` と、変える `title`・`body`・`status`（`open` か `closed`）                                      |
+| 経路                                                                 | 本文（`session` 以外）                                                                                    |
+| -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `POST /inbox`                                                        | `scope`（任意。`session` か `all`）。応答は `scope`・`open`・`claimed`・`replies` と、それぞれの `_total` |
+| `GET /requests?status=&repo=&device=&branch=&folder=&limit=&cursor=` | —                                                                                                         |
+| `POST /requests`                                                     | `id`・`title`・`body`・`target`・`not_before`・`issue_id`（`target` 以降は任意）                          |
+| `GET /requests/{id}`                                                 | —（`request`・`messages`・`notice_message_id`）                                                           |
+| `POST /requests/{id}/claim`                                          | `claim_id`                                                                                                |
+| `POST /requests/{id}/messages`                                       | `message_id`・`body`（必須）・`target`・`not_before`（任意）                                              |
+| `POST /requests/{id}/{done,decline}`                                 | `message_id`・`body`（必須）・`target`（任意）                                                            |
+| `POST /requests/{id}/release`                                        | `message_id`・`body`・`target`・`not_before`（`message_id` 以外は任意）                                   |
+| `POST /requests/{id}/{cancel,reopen}`                                | `message_id`・`body`（任意）                                                                              |
+| `POST /requests/{id}/read`                                           | `message_ids`（表示したもの）・`force`（任意）                                                            |
+| `POST /requests/{id}/issue`                                          | `issue_id`（必須。`null` で外す）                                                                         |
+| `GET /issues?status=&limit=&cursor=`                                 | —                                                                                                         |
+| `POST /issues`                                                       | `id`・`title`・`body`（任意）                                                                             |
+| `GET /issues/{id}`                                                   | —（`issue` と、属する依頼の `requests`）                                                                  |
+| `PATCH /issues/{id}`                                                 | `version` と、変える `title`・`body`・`status`（`open` か `closed`）                                      |
 
 - どの操作も、どの端末からでもできる。宛先は知らせる範囲を決めるだけで、断るのは状態が合わないときだけ。`claim` は `open`、`release` は `claimed`、`done`・`decline`・`cancel` は `open` か `claimed`、`reopen` は `done` か `declined` の依頼にできる。
 - `inbox` の `scope` を省くと `session` で、宛先がそのセッションに合うものだけを返す。`all` は、人間宛を除く全環境の分を返す。どちらも、受信可能時刻の前のものは出さない。
 - `read` は、そのセッションに宛てた通知だけを既読にする。`force: true` を付けると、ほかの環境に宛てた AI 宛の通知も既読にする。人間宛の通知は、端末からは既読にできない。応答は、既読にした件数の `read`。
 - 依頼の `issue_id` は、属するイシュー（無ければ `null`）。別のイシューに属する依頼を入れると、移る。削除の途中のイシューを指すことがあり、そのイシューを読むと 404 になる。
 - `notice_message_id` は、未読の通知が付いたメッセージ（無ければ `null`）。
-- `target` は `{repo, device, branch, audience}` で、どれも任意。`audience` は `human`（Web UI にだけ知らせる）か `ai`。`{}` は「どの環境でも」になるので、省くときは `target` ごと送らない。
+- `target` は `{repo, device, branch, folder, path, audience}` で、どれも任意。付けた条件をすべて満たす環境に知らせる。`audience` は `human`（Web UI にだけ知らせる）か `ai`。`{}` は「どの環境でも」になるので、省くときは `target` ごと送らない。
+- `folder` はフォルダ名で、`root` か `cwd` の名前と一致すれば合う。`path` は絶対パスで、`cwd` がそのフォルダかその下なら合う。パスは端末ごとに違うので、`path` には `device` が要る。ドライブ文字で始まるパスの環境では、大文字と小文字を区別しない。
 - `not_before` は、AI に知らせ始める時刻（時差付きの ISO 8601）。それまで `inbox` に出さないが、ほかの操作はできる。
-- 返信は、最後のメッセージの宛先にだけ届く。`target` を省くと、依頼元に届く。依頼元が書いたときは、着手者（いなければ依頼の宛先）に届く。
+- 返信は、最後のメッセージの宛先にだけ届く。`target` を省くと、依頼元に届く。依頼元が書いたときは、着手者（いなければ依頼の宛先）に届く。届け先は端末とリポジトリで、リポジトリが不明なら端末とフォルダ名になる。
 - `release` の `target` は依頼の宛先を置き換える（省くと変えない）。`not_before` は、省くと「すぐ」になる。
 - 宛先の `repo` は `owner/name`（github.com とみなす）・`host/owner/name`・リモートの URL のどれでもよい。
-- 一覧の `repo`・`device` は、宛先・送信元・着手者のどれかが一致するものを返す。更新の新しい順で、続きは `next_cursor`。
+- 一覧の `repo`・`device`・`branch`・`folder` は、宛先・送信元・着手者のどれかが一致するものを返す。更新の新しい順で、続きは `next_cursor`。
 
 ### Web UI 用 `/api/ui`
 

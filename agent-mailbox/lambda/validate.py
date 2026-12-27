@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+import folders
 import repos
 from errors import invalid
 
@@ -13,6 +14,8 @@ MAX_TITLE_CHARS = 200
 MAX_TEXT_BYTES = 20 * 1024
 MAX_REPO_CHARS = 512
 MAX_BRANCH_CHARS = 255
+MAX_FOLDER_CHARS = 255
+MAX_PATH_CHARS = 4096
 MAX_SUBMODULES = 100
 AUDIENCES = ("human", "ai")
 ISSUE_STATUSES = ("open", "closed")
@@ -25,12 +28,25 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 @dataclass(frozen=True)
 class Session:
-    """Where a device request comes from. ``repos`` is what a target is matched against."""
+    """Where a device request comes from. ``repos`` is what a target is matched against.
+
+    ``cwd`` and ``root`` (of the git worktree) are normalized paths. ``knows_folder`` is False
+    for an old client, which does not send them: its folder is unknown rather than absent.
+    """
 
     origin: str | None = None
     repos: frozenset[str] = field(default_factory=frozenset)
     branch: str | None = None
     agent: str | None = None
+    cwd: str | None = None
+    root: str | None = None
+    knows_folder: bool = False
+
+    @property
+    def folder(self) -> str | None:
+        """The one name that is recorded for this place."""
+
+        return folders.name(self.root) or folders.name(self.cwd)
 
 
 def obj(value: object, name: str) -> dict:
@@ -94,11 +110,31 @@ def target_repo(value: object, name: str) -> str:
     return repo
 
 
+def branch_name(value: object, name: str) -> str:
+    return text(value, name, max_chars=MAX_BRANCH_CHARS)
+
+
+def folder_name(value: object, name: str) -> str:
+    folder = folders.nfc(text(value, name, max_chars=MAX_FOLDER_CHARS))
+    if "/" in folder or "\\" in folder or folder in (".", ".."):
+        raise invalid(f"{name}: must be the name of a folder, not a path")
+    return folder
+
+
+def target_path(value: object, name: str) -> str:
+    path = folders.normalize(text(value, name, max_chars=MAX_PATH_CHARS))
+    if path is None:
+        raise invalid(f"{name}: must be an absolute path")
+    if {".", ".."} & set(folders.elements(path)):
+        raise invalid(f"{name}: must not contain . or ..")
+    return path
+
+
 def target(value: object) -> dict:
     """The conditions that were given. An empty target matches every environment."""
 
     value = obj({} if value is None else value, "target")
-    if unknown := set(value) - {"repo", "device", "branch", "audience"}:
+    if unknown := set(value) - {"repo", "device", "branch", "folder", "path", "audience"}:
         # A misspelled condition would silently widen the target.
         raise invalid(f"target: {len(unknown)} unknown field(s)")
     result = {}
@@ -107,7 +143,13 @@ def target(value: object) -> dict:
     if value.get("device") is not None:
         result["device"] = device_name(value["device"], "target.device")
     if value.get("branch") is not None:
-        result["branch"] = text(value["branch"], "target.branch", max_chars=MAX_BRANCH_CHARS)
+        result["branch"] = branch_name(value["branch"], "target.branch")
+    if value.get("folder") is not None:
+        result["folder"] = folder_name(value["folder"], "target.folder")
+    if value.get("path") is not None:
+        if "device" not in result:
+            raise invalid("target.path: needs target.device, because paths differ by device")
+        result["path"] = target_path(value["path"], "target.path")
     if value.get("audience") is not None:
         if value["audience"] not in AUDIENCES:
             raise invalid("target.audience: must be " + " or ".join(AUDIENCES))
@@ -133,6 +175,11 @@ def not_before(value: object) -> str | None:
     return moment.isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
+def _session_path(value: object, name: str) -> str | None:
+    # Like an unusable URL, a path that is not absolute only means that it is unknown.
+    return folders.normalize(text(value, name, required=False, max_chars=MAX_PATH_CHARS))
+
+
 def session(value: object) -> Session:
     value = obj(value, "session")
     origin = value.get("origin")
@@ -148,9 +195,13 @@ def session(value: object) -> Session:
     if agent is not None and (not isinstance(agent, str) or not _AGENT.fullmatch(agent)):
         raise invalid("session.agent: must be 1-32 characters of a-z, 0-9, _ and -")
     branch = text(value.get("branch"), "session.branch", required=False, max_chars=MAX_BRANCH_CHARS)
+    knows_folder = "cwd" in value
     return Session(
         origin=names[0],
         repos=frozenset(name for name in names if name),
         branch=branch or None,
         agent=agent,
+        cwd=_session_path(value["cwd"], "session.cwd") if knows_folder else None,
+        root=_session_path(value.get("root"), "session.root") if knows_folder else None,
+        knows_folder=knows_folder,
     )

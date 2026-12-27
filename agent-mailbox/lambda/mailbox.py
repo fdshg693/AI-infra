@@ -173,15 +173,20 @@ def listing(
     statuses: list[str],
     repo: str | None,
     device: str | None,
+    branch: str | None,
+    folder: str | None,
     limit: int,
     cursor: str | None,
 ) -> dict:
-    """Latest change first. ``repo`` and ``device`` match the target, sender or claimer."""
+    """Latest change first. Each condition matches the target, sender or claimer."""
+
+    given = {"repo": repo, "device": device, "branch": branch, "folder": folder}
+    conditions = {name: value for name, value in given.items() if value is not None}
 
     def wanted(request: dict) -> bool:
         sides = [request["target"], request["sender"], request.get("claimer") or {}]
-        return (repo is None or any(side.get("repo") == repo for side in sides)) and (
-            device is None or any(side.get("device") == device for side in sides)
+        return all(
+            any(side.get(name) == value for side in sides) for name, value in conditions.items()
         )
 
     merged = heapq.merge(
@@ -275,7 +280,7 @@ def inbox(actor: Actor, scope: str = "session") -> dict:
             everything
             or (
                 request["claimer"]["device"] == device
-                and states.for_session(request["claimer"]["repo"], session)
+                and states.for_session(request["claimer"], session)
             )
         )
 
