@@ -35,7 +35,7 @@
   - 標準属性: `service.name`（`codex_cli_rs`固定）, `conversation.id`, `app.version`, `model`, `auth_mode`, `user.email` 等
 - <https://grafana.com/docs/grafana-cloud/monitor-infrastructure/integrations/integration-reference/integration-openai-codex> — Grafana Cloud公式インテグレーション。`~/.codex/config.toml` からOTLP HTTPで送信する構成（Grafana Cloud向けだが自前Collectorにも応用可）
 - <https://signoz.io/docs/codex-monitoring> — SigNoz向けだが `otlp-grpc` エクスポータ設定例が具体的で参考になる
-- <https://docs.oodle.ai/ai-agent-observability/codex> — イベント種別一覧（`codex.conversation_starts`, `codex.user_prompt`, `codex.tool_decision`, `codex.tool_result` 等）とメトリクス種別（トークン使用量をユーザー別/モデル別/サーフェス別に分解）
+- <https://docs.oodle.ai/ai-cost-management/codex> — イベント種別一覧（`codex.conversation_starts`, `codex.user_prompt`, `codex.tool_decision`, `codex.tool_result` 等）とメトリクス種別（トークン使用量をユーザー別/モデル別/サーフェス別に分解）
 
 ## GitHub Copilot の OTel / 監査ログ（v1では対象外・参考）
 
