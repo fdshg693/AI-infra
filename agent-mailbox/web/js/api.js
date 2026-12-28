@@ -11,6 +11,8 @@ const MESSAGES = {
   issue_full: 'このイシューの依頼は上限に達しています。別のイシューを選んでください。',
   thread_full: '返信の上限に達しました。新しい依頼を作ってください。',
   device_exists: 'その端末名は登録済みです。トークンを再発行してください。',
+  nothing_to_hide: 'この依頼は、その環境に今は知らせていません。',
+  hidden_full: '通知を止めている環境が上限に達しています。どれかを取り消してください。',
   busy: '更新が重なりました。もう一度お試しください。',
   internal: 'サーバーでエラーが起きました。もう一度お試しください。',
 };
@@ -136,6 +138,14 @@ export class Api {
   /** action は messages（返信）か、状態を変える操作の名前。 */
   write(id, action, message) {
     return this.call('POST', `/requests/${id}/${action}`, message);
+  }
+  /** 着手中の依頼を、着手者の環境に `until` まで知らせない。 */
+  snooze(id, message) {
+    return this.call('POST', `/requests/${id}/snooze`, message);
+  }
+  /** `scope` の環境に、また知らせる。 */
+  undoDismiss(id, scope) {
+    return this.call('POST', `/requests/${id}/dismiss`, { undo: true, scope });
   }
   markRead(id, messageIds) {
     return this.call('POST', `/requests/${id}/read`, { message_ids: messageIds });

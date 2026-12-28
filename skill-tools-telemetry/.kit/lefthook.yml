@@ -1,0 +1,11 @@
+# 配られた pre-commit。Git のルートに置いたときだけ使う。直接直さない（.kit/rules.md）。
+# 導入先の justfile を通すと check の書き換えで検査を外せるので、kit.just を直接呼ぶ。
+# check.py を先に単独で呼ぶのは、kit.just 自体が書き換えられたときに気づくため。
+pre-commit:
+  jobs:
+    - name: kit files
+      run: uv run --no-project --python 3.13 .kit/check.py
+    - name: kit check
+      run: just --justfile .kit/kit.just --working-directory . kit-check
+    - name: local check
+      run: just check-local

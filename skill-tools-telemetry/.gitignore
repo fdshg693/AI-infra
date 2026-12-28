@@ -4,9 +4,15 @@ __pycache__/
 *.py[cod]
 
 # backend/prod.hcl is committed on purpose: it holds no bucket name or account ID.
-terraform/*.tfvars
-terraform/.terraform/
-terraform/*.tfstate
-terraform/*.tfstate.*
-terraform/*.tfplan
 terraform/*.zip
+
+# May hold secrets. Required by .kit/check.py, in every folder.
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+tfplan
+*.tfplan
+.env.*
+*.key
+.terraform/

@@ -16,6 +16,7 @@ export const KIND_LABELS = {
   declined: '却下',
   cancelled: '取り消し',
   reopened: '再開',
+  snoozed: '後回し',
 };
 
 export const ISSUE_STATUS_LABELS = { open: '開いている', closed: '閉じた' };
@@ -76,10 +77,12 @@ export function canDelete(message, messages, request) {
 
 export function deleteMessageText(kind) {
   const question = 'このメッセージを削除しますか？ 元に戻せません。';
-  return kind === 'reply' ? question : `${question}\n依頼の状態は戻りません。`;
+  if (kind === 'reply') return question;
+  if (kind === 'snoozed') return `${question}\n通知は止まったままです。`;
+  return `${question}\n依頼の状態は戻りません。`;
 }
 
-const FILTERS = ['status', 'repo', 'device'];
+const FILTERS = ['status', 'repo', 'device', 'branch', 'folder'];
 
 const ISSUE_FILTERS = ['open', 'closed', 'open,closed'];
 
@@ -137,11 +140,17 @@ const balanced = (url) =>
 
 const shortRepo = (repo) => repo.replace(/^github\.com\//, '');
 
+// ブランチ名と見分けられるようにする
+const folderText = (folder) => `フォルダ ${folder}`;
+
 /** 送信元・着手者・投稿者。 */
 export function partyText(party) {
   if (!party) return '—';
   if (party.kind === 'web') return 'Web UI';
-  return [party.device, party.repo && shortRepo(party.repo), party.branch, party.agent]
+  const { device, repo, branch, folder, agent } = party;
+  // リポジトリと同じ名前のフォルダは、書いても区別に役立たない
+  const named = folder && repo?.split('/').at(-1).toLowerCase() !== folder.toLowerCase();
+  return [device, repo && shortRepo(repo), branch, named && folderText(folder), agent]
     .filter(Boolean)
     .join(' · ');
 }
@@ -152,18 +161,25 @@ export function targetText(target) {
     target.device,
     target.repo && shortRepo(target.repo),
     target.branch,
+    target.folder && folderText(target.folder),
+    target.path,
   ];
   return parts.filter(Boolean).join(' · ') || 'どこでも';
 }
 
 /** 入力欄の値を API の宛先にする。空欄は条件にしない。 */
-export function targetFrom({ audience = '', repo, device, branch }) {
+export function targetFrom(values) {
   return Object.fromEntries(
-    Object.entries({ audience, repo, device, branch })
+    Object.entries(values)
       .map(([name, value]) => [name, value.trim()])
       .filter(([, value]) => value),
   );
 }
+
+const HIDES_LABELS = { open: '未着手の依頼', claimed: '着手中の依頼', reply: '未読の返信' };
+
+/** 通知を止めている環境で、隠れているもの。 */
+export const hidesText = (hides) => hides.map((name) => HIDES_LABELS[name] ?? name).join('・');
 
 const TIME = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'short' });
 export const timeText = (value) => (value ? TIME.format(new Date(value)) : '—');
@@ -207,31 +223,67 @@ export function messageToRead(messages, noticeId, now = new Date()) {
   return item?.target?.audience === 'human' && !isFuture(item.not_before, now) ? item : null;
 }
 
-/** 依頼元の端末が自分に宛てた依頼か。lambda/states.py の _is_reminder と同じ。 */
+/** 依頼元の端末が自分に宛てた依頼か。lambda/states.py の is_reminder と同じ。 */
 function isReminder({ sender, target }) {
   return (
     sender.kind === 'device' &&
     target.audience !== 'human' &&
     target.device === sender.device &&
     (target.repo ?? null) === (sender.repo ?? null) &&
-    (!target.branch || target.branch === sender.branch)
+    (!target.branch || target.branch === sender.branch) &&
+    (!target.folder || target.folder === sender.folder)
   );
 }
 
-/** Web UI から宛先を省いて書いたときの届け先。lambda/states.py の default_target と同じ。 */
-export function omittedTargetText(request) {
+/** 端末の環境を指す宛先。リポジトリが不明なときだけ、フォルダ名で絞る。 */
+const placeOf = ({ device, repo, folder }) => ({
+  audience: 'ai',
+  device,
+  ...(repo ? { repo } : folder && { folder }),
+});
+
+/**
+ * 着手者が人間に質問したまま待っているとき、その答えの宛先。それ以外は null。
+ * API は省いた宛先を依頼元とみなすので、答えるときは UI がこれを明示して送る。
+ */
+export function answerTarget({ status, claimer }, messages) {
+  if (status !== 'claimed' || !claimer) return null;
+  const start = messages.findLastIndex((item) => item.kind === 'claimed');
+  if (start < 0) return null;
+  // 着手者のリポジトリはサブモジュールの名前のことがある。書いた環境の名前は着手のメッセージにある
+  const { author } = messages[start];
+  const byClaimer = (party) =>
+    party.device === claimer.device &&
+    [author.repo, claimer.repo].includes(party.repo) &&
+    (party.repo || !party.folder || !author.folder || party.folder === author.folder);
+  const last = messages
+    .slice(start)
+    .findLast((item) => item.kind !== 'snoozed' && byClaimer(item.author));
+  const asked = last?.kind === 'reply' && last.target?.audience === 'human';
+  return asked ? placeOf(claimer) : null;
+}
+
+/**
+ * Web UI から宛先を省いて書いたときの届け先。lambda/states.py の default_target と同じ。
+ * `answer` は、返信で代わりに送る宛先（`answerTarget`）。
+ */
+export function omittedTargetText(request, answer = null) {
   const { sender, claimer, target, status } = request;
   const bySender = sender.kind === 'web';
   const party = bySender ? claimer : sender;
   let to = target;
   if (party?.kind === 'web') to = { audience: 'human' };
-  else if (party) to = { audience: 'ai', device: party.device, repo: party.repo };
+  else if (party) to = placeOf(party);
   const name = `「${targetText(to)}」`;
   if (!['open', 'claimed'].includes(status)) return `宛先を省くと、返信は${name}に届きます。`;
   const silent = bySender ? !claimer : isReminder(request);
-  const text = silent
-    ? `宛先を省くと、返信は${name}に届き、完了と却下は誰にも知らせません。`
-    : `宛先を省くと、返信・完了・却下は${name}に届きます。`;
+  const replyName = answer ? `「${targetText(answer)}」` : name;
+  const replyText = answer ? `質問した${replyName}` : name;
+  let text = `宛先を省くと、返信・完了・却下は${name}に届きます。`;
+  if (silent) text = `宛先を省くと、返信は${replyText}に届き、完了と却下は誰にも知らせません。`;
+  else if (replyName !== name) {
+    text = `宛先を省くと、返信は${replyText}に、完了・却下は${name}に届きます。`;
+  }
   return status === 'claimed'
     ? `${text}解放は、今の依頼の宛先のまま未着手に戻します。`
     : text;

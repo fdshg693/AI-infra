@@ -1,4 +1,21 @@
 # Hooks come from the umbrella (fdshg693/AI): maintenance/lefthook/submodule.yml.
-# In a standalone clone the file is missing and lefthook runs nothing.
+# In a standalone clone the file is missing and lefthook runs only the jobs below.
 extends:
   - ../maintenance/lefthook/submodule.yml
+
+# Terraform checks (guides/adopt.md of the terraform-checks template). They run before the umbrella's
+# jobs, and only when the folder has staged changes.
+pre-commit:
+  jobs:
+    - name: "skill-tools-telemetry: kit files"
+      root: "skill-tools-telemetry/"
+      glob: "**/*"
+      run: uv run --no-project --python 3.13 .kit/check.py
+    - name: "skill-tools-telemetry: kit check"
+      root: "skill-tools-telemetry/"
+      glob: "**/*"
+      run: just --justfile .kit/kit.just --working-directory . kit-check
+    - name: "skill-tools-telemetry: local check"
+      root: "skill-tools-telemetry/"
+      glob: "**/*"
+      run: just check-local

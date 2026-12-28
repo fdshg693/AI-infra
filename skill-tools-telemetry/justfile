@@ -1,5 +1,7 @@
 set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 
+import '.kit/kit.just'
+
 # Recipes run with this directory (infra/skill-tools-telemetry) as cwd.
 # Prereq: AWS credentials, and terraform/terraform.tfvars (cp terraform/terraform.tfvars.example).
 
@@ -8,6 +10,12 @@ manage := "mise exec -- uv run --no-project python scripts/manage.py"
 # List available recipes
 default:
     @just --list
+
+# All checks (no AWS). pre-commit and CI call kit-check and check-local directly
+check: kit-check check-local
+
+# Checks of this folder only. Runs in CI, so nothing here may need credentials
+check-local: test
 
 # Terraform: connect to the shared state bucket
 init:

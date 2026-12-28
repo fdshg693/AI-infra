@@ -1,0 +1,27 @@
+name: terraform-checks
+
+# paths で絞らない。ルートの lefthook.yml や .gitignore だけの変更でも、つなぎが外れていないかを見るため。
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: "skill-tools-telemetry"
+    steps:
+      - uses: actions/checkout@v6
+      # working-directory は uses に効かない
+      - uses: jdx/mise-action@v5
+        with:
+          working_directory: "skill-tools-telemetry"
+      # kit.just 自体が書き換えられたときに気づくため、先に単独で呼ぶ
+      - run: uv run --no-project --python 3.13 .kit/check.py
+      - run: just --justfile .kit/kit.just --working-directory . kit-check
+      - run: just check-local

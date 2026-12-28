@@ -43,12 +43,24 @@ export function listView({ api, root, alive, go, report, route }) {
       h('input', { name, placeholder, autocapitalize: 'none', spellcheck: 'false' });
     const repo = text('repo', 'owner/name');
     const device = text('device');
+    const branch = text('branch');
+    const folder = text('folder');
     status.value = filter.status ?? '';
     if (status.selectedIndex < 0) status.value = '';
     repo.value = filter.repo ?? '';
     device.value = filter.device ?? '';
+    branch.value = filter.branch ?? '';
+    folder.value = filter.folder ?? '';
     const apply = () =>
-      go(listHash({ status: status.value, repo: repo.value, device: device.value }));
+      go(
+        listHash({
+          status: status.value,
+          repo: repo.value,
+          device: device.value,
+          branch: branch.value,
+          folder: folder.value,
+        }),
+      );
     status.addEventListener('change', apply);
     return h(
       'form',
@@ -62,6 +74,8 @@ export function listView({ api, root, alive, go, report, route }) {
       field('状態', status),
       field('リポジトリ', repo),
       field('端末', device),
+      field('ブランチ', branch),
+      field('フォルダ名', folder),
       h('button', {}, '絞り込む'),
     );
   }

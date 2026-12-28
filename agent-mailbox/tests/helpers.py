@@ -99,7 +99,9 @@ class Api:
     def ui(self, method, path, body=None, query=None):
         return self.raw(method, "/api/ui" + path, body, claims={"token_use": "access"}, query=query)
 
-    def device(self, name, *, origin=AI, submodules=(), branch="main", agent="claude"):
+    def device(self, name, *, origin=AI, submodules=(), branch="main", agent="claude", **folders):
+        """``folders``: ``cwd`` and ``root``. Without them it is an old client."""
+
         if name not in self.tokens:
             self.tokens[name] = devices.register(name)["token"]
         return Device(
@@ -110,7 +112,8 @@ class Api:
                 "submodules": list(submodules),
                 "branch": branch,
                 "agent": agent,
-            },
+            }
+            | folders,
         )
 
 

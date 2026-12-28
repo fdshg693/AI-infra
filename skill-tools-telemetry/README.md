@@ -41,7 +41,7 @@ AWS Budgets（月 1 USD の実績超過）─▶ SNS ─▶ 停止用 Lambda ─
 
 ## 前提
 
-- AWS の認証情報（共有 state バケットと、上のリソースを作る権限）。terraform・uv は `mise.toml` で pin 済み。
+- AWS の認証情報（共有 state バケットと、上のリソースを作る権限）。just・terraform・uv は `mise.toml` で pin 済み。
 - `terraform/terraform.tfvars`（gitignore 済み）。`ingest_key` は、配布済みの `skill-tools` に組み込んだ値と同じにする。
 
 ## 作成・変更
@@ -49,7 +49,7 @@ AWS Budgets（月 1 USD の実績超過）─▶ SNS ─▶ 停止用 Lambda ─
 ```sh
 cd infra/skill-tools-telemetry
 cp terraform/terraform.tfvars.example terraform/terraform.tfvars  # ingest_key と budget_email を埋める
-just test
+just check   # 整形・validate・テストなど。AWS の認証は要らない
 just plan    # 差分を表示し、temp/apply.tfplan に保存する
 just apply   # 保存した plan だけを適用する。削除・作り直しを含む plan は拒否する
 just info    # URL とテーブル名
@@ -63,7 +63,9 @@ just info    # URL とテーブル名
 
 ## 端末側の設定
 
-**要らない。** 送信先の URL とキーは `skill-tools` に組み込んである。AWS の認証情報が要るのは、基盤の変更と `just export` だけ。
+送る端末では、`skill-tools` のグローバル設定に `telemetry: {enabled: true}` を書く（0.34.0 から、書いていない端末は送らない）。送信先の URL とキーは `skill-tools` に組み込んである。AWS の認証情報が要るのは、基盤の変更と、届いた記録の[閲覧](#閲覧)だけ。
+
+このフォルダを変えてコミットする端末では、`mise install` をこのフォルダで 1 回実行する。pre-commit が just・terraform・uv を使い、初回は provider の取得にネットワークも使う。検査の内容は [infra/AGENTS.md](../AGENTS.md#terraform-の共通の検査)。
 
 ## API
 
@@ -84,6 +86,8 @@ just info    # URL とテーブル名
 テーブルのキーは `pk = <type>#<target>`、`sk = <ISO 時刻>#<id>`。`pk = quota#<日付>` は 1 日の上限のカウンタ。
 
 ## 閲覧
+
+FB だけなら `skill-tools feedback list --cloud`（0.35.0 以降）で、手元の FB と合わせて読める。要るのは AWS CLI のログインと、テーブルへの `dynamodb:Scan`（[skill-tools の telemetry.md](../../tools/skill-tools/docs/telemetry.md#届いたフィードバックを読む)）。イベントも含めた全件は次で書き出す。
 
 ```sh
 just export   # temp/export.jsonl に全レコードを書き出す（FB の本文を含む。gitignore 済み）

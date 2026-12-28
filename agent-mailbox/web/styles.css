@@ -336,6 +336,32 @@ dd {
 #banner p {
   margin: 0;
 }
+.hiding {
+  display: grid;
+  gap: 12px;
+}
+.hiding:empty {
+  display: none;
+}
+.hiding li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.hiding li > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.hiding p {
+  margin: 0;
+}
+.hiding button {
+  flex: none;
+}
+details > form {
+  margin-top: 12px;
+}
 .issue-name {
   min-width: 0;
   overflow-wrap: anywhere;

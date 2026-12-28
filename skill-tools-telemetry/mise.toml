@@ -1,0 +1,5 @@
+# Used by CI and by `mise exec` in the justfile. Keep the versions equal to the umbrella's mise.toml.
+[tools]
+just = "1.59.0"
+terraform = "1.17.3"
+uv = "0.13.15"

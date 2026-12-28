@@ -36,7 +36,7 @@ import boto3
 import handler
 import manage
 import store
-from helpers import AI, TOOLS, Api, create_table, new_id
+from helpers import AI, TOOLS, Api, Device, create_table, new_id
 from moto import mock_aws
 
 
@@ -80,6 +80,13 @@ class Login:
         return self.access_tokens.get(authorization.removeprefix("Bearer "), 0) > time.time()
 
 
+def hide(device: Device, request_id: str, action: str, **fields: object) -> None:
+    request = device.get(f"/requests/{request_id}")[1]["request"]
+    seen = {name: request[name] for name in ("version", "message_count")}
+    status, payload = device.post(f"/requests/{request_id}/{action}", **seen, **fields)
+    assert status == 200, payload
+
+
 def sample_data() -> None:
     api = Api()
     sender, worker = api.device("laptop"), api.device("desktop", origin=TOOLS, branch="feature")
@@ -103,6 +110,19 @@ def sample_data() -> None:
     worker.act(shared, "messages", "server の設定も見てください。", target={"device": "server"})
     helper.act(shared, "messages", "違いはありません。", target={"device": "desktop"})
     worker.act(shared, "messages", "どちらに揃えますか？", target={"audience": "human"})
+
+    bare = api.device("server", origin=None, branch=None, cwd="/srv/work", root=None)
+    put_off = sender.send(
+        "ログを整理する", "古いログを消してください。", device="server", folder="work"
+    )
+    bare.act(put_off, "claim")
+    bare.act(put_off, "messages", "どこまで消しますか？", target={"audience": "human"})
+    hide(bare, put_off, "snooze", message_id=new_id(), until=tomorrow, body="明日続けます。")
+    ignored = sender.send(
+        "設定ファイルを直す", "設定を直してください。", device="desktop", path="/home/me/work"
+    )
+    hide(worker, ignored, "dismiss", scope={"device": "desktop", "folder": "work"})
+    hide(worker, ignored, "dismiss", scope={"device": "desktop", "branch": "feature"})
 
     issue = {"id": new_id(), "title": "設定をそろえる", "body": "3 環境の設定をそろえる作業。"}
     sender.post("/issues", **issue)

@@ -1,0 +1,2 @@
+# textgraph: private repository, so its URL always returns 404 to an anonymous request.
+ignore_urls = ["https://github.com/fdshg693/aws-conventions"]

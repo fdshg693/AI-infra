@@ -1,0 +1,21 @@
+# Written by `skill-tools templates`; commit it and do not edit it by hand.
+# It records which template versions this repository holds, so that
+# `skill-tools templates update` can tell your changes from upstream's.
+schemaVersion: 1
+templates:
+- name: terraform-checks
+  version: 1.0.1
+  installTo: .kit
+  source:
+    type: local
+  parent: null
+  managed:
+    check.py: sha256:141d8dfe2065da3fe7d926f299799a8ea3c64ac4b52f584d8854df31586e96be
+    check_update.py: sha256:edcdadeca4767025afa5844f12a9a2dbf0a33edca3bc704a5c7bd524365c3986
+    kit.just: sha256:fe965ac3a16163f32036022b9490b3e37efaec9065e0b9ed50b25554eb86c195
+    lefthook.yml: sha256:a28d69e33257afb8393cc3f1a0e7df744a0a4e1846f732801a248022bc49fefa
+    rules.md: sha256:de9818042b0f759c93de09b9c5055bbb6dcc2691297dd19b5774aa48f3ac83bd
+  sectioned: {}
+  seed: {}
+  local: []
+  conflicts: []

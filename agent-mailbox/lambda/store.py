@@ -139,6 +139,10 @@ def get_message(request_id: str, message_id: str) -> dict | None:
     return _item(f"request#{request_id}", f"message#{message_id}")
 
 
+def get_notice(request_id: str) -> dict | None:
+    return _item(f"request#{request_id}", "notice")
+
+
 def _transact(changes: list[dict]) -> None:
     """All of the changes, or Conflict when a condition does not hold."""
 

@@ -1,16 +1,19 @@
 """The rules of the mailbox, without storage: transitions, matching and who is told.
 
 A *party* is a plain dict: ``{"kind": "web"}`` or ``{"kind": "device", "device", "repo",
-"branch", "agent"}``. The sender and the claimer of a request are parties.
+"branch", "folder", "agent"}``. The sender and the claimer of a request are parties. Their
+``folder`` is a name, and missing or None (= unknown) when an old client wrote.
 
-A *target* says who is addressed: any of ``repo``, ``device``, ``branch`` and ``audience``
-(``human`` or ``ai``). The audience changes who is told, never who may act.
+A *target* says who is addressed: any of ``repo``, ``device``, ``branch``, ``folder`` (a name),
+``path`` and ``audience`` (``human`` or ``ai``). The audience changes who is told, never
+who may act.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+import folders
 from errors import ApiError
 from validate import Session
 
@@ -19,6 +22,7 @@ STATUSES = (OPEN, CLAIMED, DONE, DECLINED, CANCELLED)
 CLOSED = (DONE, DECLINED, CANCELLED)
 
 REPLY = "reply"
+SNOOZED = "snoozed"  # the message of a snooze, which like a reply changes no state
 # action -> (statuses it starts from, kind of the message it leaves, is a body required)
 ACTIONS = {
     "claim": ((OPEN,), "claimed", False),
@@ -47,6 +51,7 @@ class Actor:
             "device": self.device,
             "repo": repo or self.session.origin,
             "branch": self.session.branch,
+            "folder": self.session.folder,
             "agent": self.session.agent,
         }
 
@@ -66,13 +71,42 @@ def matches(target: dict, device: str, session: Session) -> bool:
         and target.get("device") in (None, device)
         and (target.get("repo") is None or target["repo"] in session.repos)
         and target.get("branch") in (None, session.branch)
+        and _in_folder(target, session)
     )
 
 
-def for_session(repo: str | None, session: Session) -> bool:
-    """Is something kept for (this device, ``repo``) shown in this session?"""
+def _in_folder(target: dict, session: Session) -> bool:
+    """Do the ``folder`` and ``path`` of the target hold?
 
-    return repo is None or repo in session.repos
+    They do for an old client, which does not say where it is: being told too much is
+    better than missing a request without a word.
+    """
+
+    if not session.knows_folder:
+        return True
+    folder, path = target.get("folder"), target.get("path")
+    return (
+        folder is None
+        or folders.is_named(session.root, folder)
+        or folders.is_named(session.cwd, folder)
+    ) and (path is None or (session.cwd is not None and folders.contains(path, session.cwd)))
+
+
+def _same_folder(party: dict, session: Session) -> bool | None:
+    """Is the session at the folder of the party? None when either is unknown."""
+
+    if party.get("folder") is None or session.folder is None:
+        return None
+    place = session.root if folders.name(session.root) else session.cwd
+    return folders.is_named(place, party["folder"])
+
+
+def for_session(claimer: dict, session: Session) -> bool:
+    """Is a claim of this device shown in this session?"""
+
+    if claimer["repo"] is not None:
+        return claimer["repo"] in session.repos
+    return _in_folder({"folder": claimer.get("folder")}, session)
 
 
 def check(request: dict, action: str, actor: Actor) -> None:
@@ -94,7 +128,11 @@ def already_claimed(claimer: dict, actor: Actor) -> ApiError:
     maybe_self = claimer["device"] == me["device"] and (
         claimer["repo"] in actor.session.repos or claimer["repo"] == me["repo"]
     )
-    maybe_self = maybe_self and claimer["branch"] == me["branch"]
+    maybe_self = (
+        maybe_self
+        and claimer["branch"] == me["branch"]
+        and _same_folder(claimer, actor.session) is not False
+    )
     message = "already claimed by another session"
     if maybe_self:
         message += (
@@ -108,6 +146,14 @@ def is_held(request: dict, now: str) -> bool:
     """Is it an open request whose time has not come? No AI is told about it yet."""
 
     return request["status"] == OPEN and (request.get("not_before") or "") > now
+
+
+def is_waiting(request: dict, now: str) -> bool:
+    """May an AI be told about it as open? ``matches`` decides which one."""
+
+    return (
+        request["status"] == OPEN and not for_human(request["target"]) and not is_held(request, now)
+    )
 
 
 def after(
@@ -136,8 +182,13 @@ def after(
             result["target"] = target  # as a whole: mixed conditions would reach nobody
     elif action == "reopen":
         result["status"] = CLAIMED if request.get("claimer") else OPEN
+        if result["status"] == CLAIMED:
+            # The claim keeps its ID, but it is told again.
+            result["hidden"] = forget(request, "claimed", request["claim_id"])
     else:
         result["status"] = {"done": DONE, "decline": DECLINED, "cancel": CANCELLED}[action]
+    if result["status"] == OPEN:
+        result["opened_at"] = now
     result["closed_at"] = now if result["status"] in CLOSED else None
     result["version"] = request["version"] + 1
     return result
@@ -153,12 +204,13 @@ def _is_sender(request: dict, action: str, actor: Actor) -> bool:
         return True
     session = actor.session
     if claimer is None:
-        # Another worktree or repository of the sender's device may be the one addressed.
+        # Another worktree, clone or repository of the sender's device may be addressed.
         here = (sender["repo"], sender["branch"]) == (session.origin, session.branch)
+        here = here and _same_folder(sender, session) is not False
         return here or not matches(request["target"], actor.device, session)
     if not actor.wrote(claimer):
         return True
-    # One device holds both sides: tell them apart by repository, then by branch.
+    # One device holds both sides: tell them apart by repository, by branch, then by folder.
     if sender["repo"] != claimer["repo"]:
         tests = (
             lambda party: party["repo"] == session.origin,
@@ -169,10 +221,11 @@ def _is_sender(request: dict, action: str, actor: Actor) -> bool:
     for test in tests:
         if test(sender) != test(claimer):
             return test(sender)
-    return False
+    by_folder = _same_folder(sender, session), _same_folder(claimer, session)
+    return by_folder == (True, False)
 
 
-def _is_reminder(request: dict) -> bool:
+def is_reminder(request: dict) -> bool:
     """Did a device address the request to itself?"""
 
     sender, target = request["sender"], request["target"]
@@ -182,6 +235,8 @@ def _is_reminder(request: dict) -> bool:
         and target.get("device") == sender["device"]
         and target.get("repo") == sender["repo"]
         and target.get("branch") in (None, sender["branch"])
+        and target.get("folder") in (None, sender.get("folder"))
+        # A ``path`` may be anywhere on the device: the sender's own path is not recorded.
     )
 
 
@@ -200,7 +255,7 @@ def default_target(request: dict, action: str, actor: Actor) -> tuple[dict | Non
         to = claimer or (request["target"] if action == REPLY else None)
     elif action == "cancel":
         to = claimer or sender
-    elif action != REPLY and _is_reminder(request):
+    elif action != REPLY and is_reminder(request):
         to = None  # nobody needs a report of their own reminder
     else:
         to = sender
@@ -220,6 +275,8 @@ def default_target(request: dict, action: str, actor: Actor) -> tuple[dict | Non
     if to.get("kind") == "device":
         # Not the branch: the worktree may be gone by the time of the reply.
         place = {"device": to["device"], "repo": to["repo"], "audience": "ai"}
+        if to["repo"] is None:
+            place["folder"] = to.get("folder")
         return {name: value for name, value in place.items() if value is not None}, exclude
     return to, exclude
 
@@ -232,5 +289,103 @@ def is_told(notice: dict, device: str, session: Session) -> bool:
         notice.get("exclude_branch") == (session.branch or "")
         and author.get("device") == device
         and author.get("repo") == session.origin
+        # Another clone may have the same branch.
+        and _same_folder(author, session) is not False
     )
     return matches(notice["target"], device, session) and not wrote_it
+
+
+# --- hiding -----------------------------------------------------------------------------
+#
+# ``request["hidden"]`` lists the environments that asked not to be told. A record has the
+# ``scope`` (a target of places), the ``until`` (None = for good), ``at`` and ``by``, and the
+# marks of what it hides, ``open``, ``claimed`` and ``reply``. A mark only hides while it equals
+# the present one of ``shown``, so whatever is new is told again without touching the records.
+
+_MARKS = ("open", "claimed", "reply")
+
+
+def shown(request: dict, notice_id: str | None) -> dict:
+    """The marks of what the request can be told as now."""
+
+    status = request["status"]
+    return {
+        # An old request has no ``opened_at``: it is in its first opening.
+        "open": (request.get("opened_at") or request["created_at"]) if status == OPEN else None,
+        "claimed": request["claim_id"] if status == CLAIMED else None,
+        "reply": notice_id,
+    }
+
+
+def shown_in(scope: dict, request: dict, notice: dict | None, now: str) -> dict:
+    """The marks of what an AI in the scope may be told now; empty when there is nothing.
+
+    What is still ahead of its time is left out: nobody has seen it. The repository and the
+    folder rule nothing out, because one session has several of them.
+    """
+
+    if is_held(request, now):
+        return {}
+    if notice and notice["from"] > now:
+        notice = None
+    addressed = {
+        "open": request["target"],
+        "claimed": {"device": (request.get("claimer") or {}).get("device")},
+        "reply": notice["target"] if notice else {},
+    }
+
+    def may_see(target: dict) -> bool:
+        return not for_human(target) and all(
+            None in (target.get(name), scope.get(name)) or target[name] == scope[name]
+            for name in ("device", "branch")
+        )
+
+    marks = shown(request, notice["message_id"] if notice else None)
+    return {name: mark for name, mark in marks.items() if mark and may_see(addressed[name])}
+
+
+def hides(record: dict, marks: dict) -> list[str]:
+    """Which of the marks the record names, whether or not its time is over."""
+
+    return [name for name, mark in marks.items() if mark and record.get(name) == mark]
+
+
+def is_over(record: dict, now: str) -> bool:
+    return record.get("until") is not None and record["until"] <= now
+
+
+def covers(record: dict, device: str, session: Session) -> bool:
+    """Is this session in the scope of the record?
+
+    Not when the scope has a folder and an old client does not say where it is. ``matches``
+    lets that pass, which would here hide the request without a word.
+    """
+
+    scope = record["scope"]
+    return matches(scope, device, session) and (session.knows_folder or "folder" not in scope)
+
+
+def on_device(record: dict, device: str) -> bool:
+    """May the record be about this device, in whatever folder?"""
+
+    return record["scope"].get("device") in (None, device)
+
+
+def forget(request: dict, name: str, mark: str) -> list[dict]:
+    """The records without this mark, for what is told again under the same ID."""
+
+    records = [
+        {key: value for key, value in record.items() if (key, value) != (name, mark)}
+        for record in request.get("hidden") or []
+    ]
+    return [record for record in records if any(record.get(key) for key in _MARKS)]
+
+
+def default_scope(request: dict, actor: Actor) -> dict:
+    """The environment of the claimer; of the caller while nobody has claimed the request."""
+
+    place = request["claimer"] if request["status"] == CLAIMED else actor.party()
+    scope = {"device": place["device"], "repo": place["repo"]}
+    if place["repo"] is None:
+        scope["folder"] = place.get("folder")
+    return {name: value for name, value in scope.items() if value is not None}
